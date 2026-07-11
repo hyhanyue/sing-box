@@ -439,7 +439,7 @@ main() {
     mkdir -p $is_log_dir
 
     # show a tips msg
-    msg ok "生成配置文件..."
+    msg ok "生成基础配置文件..."
 
     # create service
     load systemd.sh
@@ -450,8 +450,10 @@ main() {
     mkdir -p $is_conf_dir
 
     load core.sh
-    # create a reality config
-    add reality
+    # Create only the base sing-box configuration. Nodes/inbounds are added
+    # explicitly by the user after installation.
+    create config.json
+    msg ok "基础安装完成，未自动创建节点；请使用 sing-box add 手动添加配置."
     # wait for background tasks (e.g., OpenRC service start)
     wait
     # remove tmp dir and exit.

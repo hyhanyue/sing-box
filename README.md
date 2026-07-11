@@ -101,12 +101,14 @@ bash <(wget -qO- https://raw.githubusercontent.com/hyhanyue/sing-box/main/instal
 
 安装后执行 `sing-box update sh` 会从 `hyhanyue/sing-box` 检查并下载对应版本 tag，不会切回原作者脚本。
 
+本 fork 安装时只创建 sing-box 基础配置和系统服务，不会自动创建 VLESS-REALITY 或其他节点。安装完成后使用 `sing-box add` 选择协议，或通过快捷命令添加，例如 `sing-box add anytls`、`sing-box add trojan`。
+
 # 帮助
 
 使用：`sing-box help`
 
 ```
-sing-box script v1.21 (personal fork)
+sing-box script v1.22 (personal fork)
 Usage: sing-box [options]... [args]...
 
 基本:
