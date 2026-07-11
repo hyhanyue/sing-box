@@ -1427,7 +1427,7 @@ info() {
                 get_cert_fingerprints
                 is_info_show+=(8 9 20 22)
                 is_info_str+=(tls h3 pinnedPeerCertSha256 $is_cert_sha256)
-                is_quic_add=",tls:\"tls\",alpn:\"h3\",pcs:\"$is_cert_sha256\",vcn:\"\""
+                is_quic_add=",tls:\"tls\",alpn:\"h3\",insecure:\"0\",allowInsecure:\"0\",pcs:\"$is_cert_sha256\",vcn:\"\""
             }
             is_vmess_url=$(jq -c "{v:2,ps:\"233boy-${net}-$is_addr\",add:\"$is_addr\",port:\"$port\",id:\"$uuid\",aid:\"0\",net:\"$net\",type:\"$is_type\"$is_quic_add}" <<<{})
             is_url=vmess://$(echo -n $is_vmess_url | base64 -w 0)
@@ -1443,7 +1443,7 @@ info() {
         get_cert_fingerprints
         is_can_change=(0 1 4)
         is_info_show=(0 1 2 10 4 8 20 22)
-        is_url="$is_protocol://$password@$is_addr:$port?type=tcp&security=tls&pcs=$is_cert_sha256&vcn=#233boy-$net-$is_addr"
+        is_url="$is_protocol://$password@$is_addr:$port?type=tcp&security=tls&insecure=0&allowInsecure=0&pcs=$is_cert_sha256&vcn=#233boy-$net-$is_addr"
         is_info_str=($is_protocol $is_addr $port $password tcp tls pinnedPeerCertSha256 $is_cert_sha256)
         ;;
     hy*)
@@ -1452,7 +1452,7 @@ info() {
         is_info_show=(0 1 2 10 8 9 20 22 23)
         # Xray/v2rayN uses pcs. Native sing-box clients should use the JSON
         # shown below because Hysteria2's standard URI cannot carry an SPKI pin.
-        is_url="$is_protocol://$password@$is_addr:$port?alpn=h3&pcs=$is_cert_sha256&vcn=#233boy-$net-$is_addr"
+        is_url="$is_protocol://$password@$is_addr:$port?alpn=h3&insecure=0&allowInsecure=0&pcs=$is_cert_sha256&vcn=#233boy-$net-$is_addr"
         is_info_str=($is_protocol $is_addr $port $password tls h3 pinnedPeerCertSha256 $is_cert_sha256 $is_cert_spki_sha256)
         is_client_addr=${is_addr#[}
         is_client_addr=${is_client_addr%]}
