@@ -1413,7 +1413,7 @@ info() {
             is_can_change=(0 1 2 3 5)
             is_info_show=(0 1 2 3 4 6 7 8)
             [[ $is_protocol == 'vmess' ]] && {
-                is_vmess_url=$(jq -c --arg alias "$is_node_alias" '{v:2,ps:$alias,add:'\"$is_addr\"',port:'\"$is_https_port\"',id:'\"$uuid\"',aid:"0",net:'\"$net\"',host:'\"$host\"',path:'\"$path\"',tls:'\"tls\"'}' <<<{})
+                is_vmess_url=$(jq -c --arg alias "$is_node_alias" '{v:2,ps:$alias,add:'\"$is_addr\"',port:'\"$is_https_port\"',id:'\"$uuid\"',aid:"0",net:'\"$net\"',host:'\"$host\"',path:'\"$path\"',tls:'\"tls\"',insecure:"0",allowInsecure:"0"}' <<<{})
                 is_url=vmess://$(echo -n $is_vmess_url | base64 -w 0)
             } || {
                 [[ $is_protocol == "trojan" ]] && {
@@ -1422,7 +1422,7 @@ info() {
                     is_can_change=(0 1 2 3 4)
                     is_info_show=(0 1 2 10 4 6 7 8)
                 }
-                is_url="$is_protocol://$uuid@$host:$is_https_port?encryption=none&security=tls&type=$net&host=$host&path=$path#$is_node_alias_url"
+                is_url="$is_protocol://$uuid@$host:$is_https_port?encryption=none&security=tls&insecure=0&allowInsecure=0&type=$net&host=$host&path=$path#$is_node_alias_url"
             }
             [[ $is_caddy ]] && is_can_change+=(11)
             is_info_str=($is_protocol $is_addr $is_https_port $uuid $net $host $path 'tls')
@@ -1471,19 +1471,19 @@ info() {
         is_info_str=($is_protocol $is_addr $port $password tls h3 pinnedPeerCertSha256 $is_cert_sha256 $is_cert_spki_sha256)
         is_client_addr=${is_addr#[}
         is_client_addr=${is_client_addr%]}
-        is_client_json=$(jq -n --arg tag "$is_node_alias" --arg server "$is_client_addr" --argjson port "$port" --arg password "$password" --arg pin "$is_cert_spki_sha256" '{type:"hysteria2",tag:$tag,server:$server,server_port:$port,password:$password,tls:{enabled:true,alpn:["h3"],certificate_public_key_sha256:[$pin]}}')
+        is_client_json=$(jq -n --arg tag "$is_node_alias" --arg server "$is_client_addr" --argjson port "$port" --arg password "$password" --arg pin "$is_cert_spki_sha256" '{type:"hysteria2",tag:$tag,server:$server,server_port:$port,password:$password,tls:{enabled:true,insecure:false,alpn:["h3"],certificate_public_key_sha256:[$pin]}}')
         ;;
     tuic)
         get_cert_fingerprints
         is_can_change=(0 1 4 5)
         is_info_show=(0 1 2 3 10 8 9 20 21 23)
-        # TUIC URI has no portable certificate-pin parameter. Keep the URL
-        # free of insecure flags and provide an authoritative sing-box JSON.
-        is_url="$is_protocol://$uuid:$password@$is_addr:$port?alpn=h3&congestion_control=bbr#$is_node_alias_url"
+        # TUIC URI has no portable certificate-pin parameter. Explicitly
+        # disable insecure mode in the URL and provide a pinned sing-box JSON.
+        is_url="$is_protocol://$uuid:$password@$is_addr:$port?alpn=h3&congestion_control=bbr&insecure=0&allowInsecure=0#$is_node_alias_url"
         is_info_str=($is_protocol $is_addr $port $uuid $password tls h3 certificate_public_key_sha256 bbr $is_cert_spki_sha256)
         is_client_addr=${is_addr#[}
         is_client_addr=${is_client_addr%]}
-        is_client_json=$(jq -n --arg tag "$is_node_alias" --arg server "$is_client_addr" --argjson port "$port" --arg uuid "$uuid" --arg password "$password" --arg pin "$is_cert_spki_sha256" '{type:"tuic",tag:$tag,server:$server,server_port:$port,uuid:$uuid,password:$password,congestion_control:"bbr",tls:{enabled:true,alpn:["h3"],certificate_public_key_sha256:[$pin]}}')
+        is_client_json=$(jq -n --arg tag "$is_node_alias" --arg server "$is_client_addr" --argjson port "$port" --arg uuid "$uuid" --arg password "$password" --arg pin "$is_cert_spki_sha256" '{type:"tuic",tag:$tag,server:$server,server_port:$port,uuid:$uuid,password:$password,congestion_control:"bbr",tls:{enabled:true,insecure:false,alpn:["h3"],certificate_public_key_sha256:[$pin]}}')
         ;;
     reality)
         is_color=41
@@ -1497,7 +1497,7 @@ info() {
             is_info_show=(${is_info_show[@]/15/})
         }
         is_info_str=($is_protocol $is_addr $port $uuid $is_flow $is_net_type reality $is_servername chrome $is_public_key)
-        is_url="$is_protocol://$uuid@$is_addr:$port?encryption=none&security=reality&flow=$is_flow&type=$is_net_type&sni=$is_servername&pbk=$is_public_key&fp=chrome#$is_node_alias_url"
+        is_url="$is_protocol://$uuid@$is_addr:$port?encryption=none&security=reality&insecure=0&allowInsecure=0&flow=$is_flow&type=$is_net_type&sni=$is_servername&pbk=$is_public_key&fp=chrome#$is_node_alias_url"
         ;;
     anytls)
         get_cert_fingerprints
@@ -1505,17 +1505,17 @@ info() {
         if [[ $is_anytls_domain ]]; then
             is_info_show=(0 1 2 10 8)
             is_info_str=($is_protocol $is_anytls_domain $port $password tls)
-            is_url="anytls://$password@$is_anytls_domain:$port#$is_node_alias_url"
+            is_url="anytls://$password@$is_anytls_domain:$port?insecure=0&allowInsecure=0#$is_node_alias_url"
         else
             is_info_show=(0 1 2 10 8 20 23)
             is_info_str=($is_protocol $is_addr $port $password tls certificate_public_key_sha256 $is_cert_spki_sha256)
             # Client-specific extension: official AnyTLS URI does not define
             # this field, but compatible clients can import the sing-box SPKI
             # pin directly. Percent-encode base64 characters for URI safety.
-            is_url="anytls://$password@$is_addr:$port?certificate_public_key_sha256=$is_cert_spki_sha256_url#$is_node_alias_url"
+            is_url="anytls://$password@$is_addr:$port?insecure=0&allowInsecure=0&certificate_public_key_sha256=$is_cert_spki_sha256_url#$is_node_alias_url"
             is_client_addr=${is_addr#[}
             is_client_addr=${is_client_addr%]}
-            is_client_json=$(jq -n --arg tag "$is_node_alias" --arg server "$is_client_addr" --argjson port "$port" --arg password "$password" --arg pin "$is_cert_spki_sha256" '{type:"anytls",tag:$tag,server:$server,server_port:$port,password:$password,tls:{enabled:true,certificate_public_key_sha256:[$pin]}}')
+            is_client_json=$(jq -n --arg tag "$is_node_alias" --arg server "$is_client_addr" --argjson port "$port" --arg password "$password" --arg pin "$is_cert_spki_sha256" '{type:"anytls",tag:$tag,server:$server,server_port:$port,password:$password,tls:{enabled:true,insecure:false,certificate_public_key_sha256:[$pin]}}')
         fi
         ;;
     direct)

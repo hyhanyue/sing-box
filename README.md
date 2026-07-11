@@ -47,7 +47,7 @@
 
 使用 `certificate_public_key_sha256` 的客户端需要 sing-box 1.13.0 或更高版本。
 
-Xray/v2rayN 分享链接会显式携带 `insecure=0&allowInsecure=0`，避免客户端在参数缺失时继承全局的“不安全连接”默认值；服务器身份仍由 `pcs` 固定证书指纹验证。
+所有带 TLS 或 REALITY 的分享链接都会显式携带 `insecure=0&allowInsecure=0`，VMess JSON 也会写入对应的关闭值，避免 v2rayN 等客户端在参数缺失时继承全局的“不安全连接”默认值。脚本输出的 sing-box 客户端 JSON 同样明确设置 `tls.insecure: false`；使用自签名证书的服务器身份由证书固定值验证。
 
 AnyTLS 官方 URI 没有标准证书固定参数。本 fork 会为指定客户端在 IP 直连 URL 中附加经过百分号编码的 `certificate_public_key_sha256` 扩展参数，同时输出标准 sing-box 客户端 JSON。不识别扩展参数的客户端应使用 JSON；两种方式都不需要域名或跳过证书验证。
 
@@ -110,7 +110,7 @@ bash <(wget -qO- https://raw.githubusercontent.com/hyhanyue/sing-box/main/instal
 使用：`sing-box help`
 
 ```
-sing-box script v1.23 (personal fork)
+sing-box script v1.24 (personal fork)
 Usage: sing-box [options]... [args]...
 
 基本:
