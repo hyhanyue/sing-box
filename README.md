@@ -23,9 +23,55 @@
 - 一键添加 VLESS-(WS/H2/HTTPUpgrade)-TLS
 - 一键添加 Trojan-(WS/H2/HTTPUpgrade)-TLS
 - 一键启用 BBR
+- 一键启用 TCP Fast Open
 - 一键更改伪装网站
 - 一键更改 (端口/UUID/密码/域名/路径/加密方式/SNI/等...)
 - 还有更多...
+
+# 自签名证书与严格验证
+
+脚本会持久化保存自签名 TLS 证书：
+
+```text
+/etc/sing-box/bin/tls.cer
+/etc/sing-box/bin/tls.key
+```
+
+使用自签名证书的节点不再依赖 `allowInsecure`。脚本从同一张证书生成两种固定值，并按客户端内核使用正确字段：
+
+- Xray-core：完整证书 SHA-256，配置字段为 `pinnedPeerCertSha256`，分享链接参数为 `pcs`。
+- Hysteria2：完整证书 SHA-256，原生字段为 `pinSHA256`。
+- sing-box：公钥 SPKI SHA-256，字段为 `certificate_public_key_sha256`。
+
+`pinnedPeerCertSha256` 与 `certificate_public_key_sha256` 的输入格式不同，不能互换。服务器证书丢失或重新生成后，客户端保存的固定值也必须更新。
+
+使用 `certificate_public_key_sha256` 的客户端需要 sing-box 1.13.0 或更高版本。
+
+AnyTLS 官方 URI 没有标准证书固定参数。IP 直连且使用自签名证书时，请使用脚本信息页输出的 sing-box 客户端 JSON；该 JSON 会设置 `certificate_public_key_sha256`，无需域名或跳过证书验证。
+
+# TCP Fast Open
+
+TCP 类型的 sing-box 入站会生成：
+
+```json
+"tcp_fast_open": true
+```
+
+Hysteria2、TUIC 和 VMess-QUIC 使用 UDP/QUIC，不会加入这个字段。首次使用时还需要在 Linux 内核启用 TFO：
+
+```bash
+sing-box tfo
+```
+
+该命令会持久化并立即应用：
+
+```text
+net.ipv4.tcp_fastopen = 3
+```
+
+TCP Fast Open 只减少新建 TCP 连接的握手延迟，不提高已建立连接的持续吞吐量。
+
+升级脚本前已经存在的配置不会被静默改写；需要时可使用 `sing-box fix-all` 重新生成现有配置，再执行 `sing-box test` 检查。
 
 # 设计理念
 
@@ -50,7 +96,7 @@
 使用：`sing-box help`
 
 ```
-sing-box script v1.0 by 233boy
+sing-box script v1.19 (personal fork)
 Usage: sing-box [options]... [args]...
 
 基本:
@@ -105,6 +151,7 @@ Usage: sing-box [options]... [args]...
    no-auto-tls [...]                               同等于 add, 但禁止自动配置 TLS, 可用于 *TLS 相关协议
 其他:
    bbr                                             启用 BBR, 如果支持
+   tfo, tcp-fast-open                              启用 TCP Fast Open (客户端 + 服务端)
    bin [...]                                       运行 sing-box 命令, 例如: sing-box bin help
    [...] [...]                                     兼容绝大多数的 sing-box 命令, 例如: sing-box generate uuid
    h, help                                         显示此帮助界面

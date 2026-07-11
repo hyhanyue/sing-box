@@ -66,8 +66,10 @@ info_list=(
     "指纹 (Fingerprint)"
     "公钥 (Public key)"
     "用户名 (Username)"
-    "跳过证书验证 (allowInsecure)"
+    "证书验证 (certificate pinning)"
     "拥塞控制算法 (congestion_control)"
+    "证书 SHA-256 (Xray/Hysteria2)"
+    "公钥 SPKI SHA-256 (sing-box)"
 )
 change_list=(
     "更改协议"
@@ -128,6 +130,21 @@ pause() {
 
 get_uuid() {
     tmp_uuid=$(cat /proc/sys/kernel/random/uuid)
+}
+
+# Calculate both certificate pin formats used by supported clients.
+# Xray/Hysteria2 pin the complete DER certificate as lowercase hexadecimal,
+# while sing-box pins the SubjectPublicKeyInfo as base64.
+get_cert_fingerprints() {
+    [[ $is_cert_sha256 && $is_cert_spki_sha256 ]] && return
+    [[ -f $is_tls_cer ]] || err "无法找到 TLS 证书: $is_tls_cer"
+    type -P openssl &>/dev/null || err "无法计算证书指纹，请先安装 openssl."
+
+    is_cert_sha256=$(openssl x509 -noout -fingerprint -sha256 -in "$is_tls_cer" 2>/dev/null | sed 's/.*=//;s/://g' | tr 'A-F' 'a-f')
+    is_cert_spki_sha256=$(openssl x509 -in "$is_tls_cer" -pubkey -noout 2>/dev/null | openssl pkey -pubin -outform der 2>/dev/null | openssl dgst -sha256 -binary 2>/dev/null | openssl base64 -A 2>/dev/null)
+
+    [[ $is_cert_sha256 =~ ^[0-9a-f]{64}$ ]] || err "无法生成有效的证书 SHA-256 指纹."
+    [[ $is_cert_spki_sha256 ]] || err "无法生成有效的证书公钥 SPKI SHA-256 指纹."
 }
 
 get_ip() {
@@ -332,8 +349,18 @@ create() {
         is_json_file=$is_conf_dir/$is_config_name
         # get json
         [[ $is_change || ! $json_str ]] && get protocol $2
+        # TCP Fast Open only applies to TCP-capable listeners. QUIC-based
+        # protocols use UDP and must not receive this option.
+        case $net in
+        tuic | hysteria2 | quic)
+            is_tcp_fast_open_json=
+            ;;
+        *)
+            is_tcp_fast_open_json=",tcp_fast_open:true"
+            ;;
+        esac
         [[ $net == "reality" ]] && is_add_public_key=",outbounds:[{type:\"direct\"},{tag:\"public_key_$is_public_key\",type:\"direct\"}]"
-        is_new_json=$(jq "{inbounds:[{tag:\"$is_config_name\",type:\"$is_protocol\",$is_listen,listen_port:$port,$json_str}]$is_add_public_key}" <<<{})
+        is_new_json=$(jq "{inbounds:[{tag:\"$is_config_name\",type:\"$is_protocol\",$is_listen,listen_port:$port$is_tcp_fast_open_json,$json_str}]$is_add_public_key}" <<<{})
         [[ $is_test_json ]] && return # tmp test
         # only show json, dont save to file.
         [[ $is_gen ]] && {
@@ -1356,6 +1383,7 @@ get() {
 
 # show info
 info() {
+    unset is_client_json is_client_addr
     if [[ ! $is_protocol ]]; then
         get info $1
     fi
@@ -1394,10 +1422,10 @@ info() {
                 is_info_str=(${is_info_str[@]/http/tcp http})
             }
             [[ $net == "quic" ]] && {
-                is_insecure=1
-                is_info_show+=(8 9 20)
-                is_info_str+=(tls h3 true)
-                is_quic_add=",tls:\"tls\",alpn:\"h3\"" # cant add allowInsecure
+                get_cert_fingerprints
+                is_info_show+=(8 9 20 22)
+                is_info_str+=(tls h3 pinnedPeerCertSha256 $is_cert_sha256)
+                is_quic_add=",tls:\"tls\",alpn:\"h3\",pcs:\"$is_cert_sha256\",vcn:\"\""
             }
             is_vmess_url=$(jq -c "{v:2,ps:\"233boy-${net}-$is_addr\",add:\"$is_addr\",port:\"$port\",id:\"$uuid\",aid:\"0\",net:\"$net\",type:\"$is_type\"$is_quic_add}" <<<{})
             is_url=vmess://$(echo -n $is_vmess_url | base64 -w 0)
@@ -1410,26 +1438,35 @@ info() {
         is_info_str=($is_protocol $is_addr $port $ss_password $ss_method)
         ;;
     trojan)
-        is_insecure=1
+        get_cert_fingerprints
         is_can_change=(0 1 4)
-        is_info_show=(0 1 2 10 4 8 20)
-        is_url="$is_protocol://$password@$is_addr:$port?type=tcp&security=tls&insecure=1&allowInsecure=1#233boy-$net-$is_addr"
-        is_info_str=($is_protocol $is_addr $port $password tcp tls true)
+        is_info_show=(0 1 2 10 4 8 20 22)
+        is_url="$is_protocol://$password@$is_addr:$port?type=tcp&security=tls&pcs=$is_cert_sha256&vcn=#233boy-$net-$is_addr"
+        is_info_str=($is_protocol $is_addr $port $password tcp tls pinnedPeerCertSha256 $is_cert_sha256)
         ;;
     hy*)
+        get_cert_fingerprints
         is_can_change=(0 1 4)
-        is_info_show=(0 1 2 10 8 9 20)
-        # fix xray core for client use.
-        is_sha256=$(openssl x509 -noout -fingerprint -sha256 -in $is_core_dir/bin/tls.cer | sed 's/.*=//;s/://g')
-        is_url="$is_protocol://$password@$is_addr:$port?alpn=h3&insecure=1&allowInsecure=1&pinSHA256=$is_sha256#233boy-$net-$is_addr"
-        is_info_str=($is_protocol $is_addr $port $password tls h3 "true (设置, 固定证书>证书指纹(SHA-256): $is_sha256)")
+        is_info_show=(0 1 2 10 8 9 20 22 23)
+        # Xray/v2rayN uses pcs. Native sing-box clients should use the JSON
+        # shown below because Hysteria2's standard URI cannot carry an SPKI pin.
+        is_url="$is_protocol://$password@$is_addr:$port?alpn=h3&pcs=$is_cert_sha256&vcn=#233boy-$net-$is_addr"
+        is_info_str=($is_protocol $is_addr $port $password tls h3 pinnedPeerCertSha256 $is_cert_sha256 $is_cert_spki_sha256)
+        is_client_addr=${is_addr#[}
+        is_client_addr=${is_client_addr%]}
+        is_client_json=$(jq -n --arg tag "233boy-$net-$is_client_addr" --arg server "$is_client_addr" --argjson port "$port" --arg password "$password" --arg pin "$is_cert_spki_sha256" '{type:"hysteria2",tag:$tag,server:$server,server_port:$port,password:$password,tls:{enabled:true,alpn:["h3"],certificate_public_key_sha256:[$pin]}}')
         ;;
     tuic)
-        is_insecure=1
+        get_cert_fingerprints
         is_can_change=(0 1 4 5)
-        is_info_show=(0 1 2 3 10 8 9 20 21)
-        is_url="$is_protocol://$uuid:$password@$is_addr:$port?alpn=h3&insecure=1&allowInsecure=1&congestion_control=bbr#233boy-$net-$is_addr"
-        is_info_str=($is_protocol $is_addr $port $uuid $password tls h3 true bbr)
+        is_info_show=(0 1 2 3 10 8 9 20 21 23)
+        # TUIC URI has no portable certificate-pin parameter. Keep the URL
+        # free of insecure flags and provide an authoritative sing-box JSON.
+        is_url="$is_protocol://$uuid:$password@$is_addr:$port?alpn=h3&congestion_control=bbr#233boy-$net-$is_addr"
+        is_info_str=($is_protocol $is_addr $port $uuid $password tls h3 certificate_public_key_sha256 bbr $is_cert_spki_sha256)
+        is_client_addr=${is_addr#[}
+        is_client_addr=${is_client_addr%]}
+        is_client_json=$(jq -n --arg tag "233boy-$net-$is_client_addr" --arg server "$is_client_addr" --argjson port "$port" --arg uuid "$uuid" --arg password "$password" --arg pin "$is_cert_spki_sha256" '{type:"tuic",tag:$tag,server:$server,server_port:$port,uuid:$uuid,password:$password,congestion_control:"bbr",tls:{enabled:true,alpn:["h3"],certificate_public_key_sha256:[$pin]}}')
         ;;
     reality)
         is_color=41
@@ -1446,16 +1483,21 @@ info() {
         is_url="$is_protocol://$uuid@$is_addr:$port?encryption=none&security=reality&flow=$is_flow&type=$is_net_type&sni=$is_servername&pbk=$is_public_key&fp=chrome#233boy-$net-$is_addr"
         ;;
     anytls)
+        get_cert_fingerprints
         is_can_change=(0 1 4)
         if [[ $is_anytls_domain ]]; then
             is_info_show=(0 1 2 10 8)
             is_info_str=($is_protocol $is_anytls_domain $port $password tls)
             is_url="anytls://$password@$is_anytls_domain:$port#233boy-$net-$is_anytls_domain"
         else
-            is_insecure=1
-            is_info_show=(0 1 2 10 8 20)
-            is_info_str=($is_protocol $is_addr $port $password tls true)
-            is_url="anytls://$password@$is_addr:$port?insecure=1&allowInsecure=1#233boy-$net-$is_addr"
+            is_info_show=(0 1 2 10 8 20 23)
+            is_info_str=($is_protocol $is_addr $port $password tls certificate_public_key_sha256 $is_cert_spki_sha256)
+            # AnyTLS URI deliberately has no standard certificate-pin field.
+            # The URI is address/auth only; use the JSON below for strict TLS.
+            is_url="anytls://$password@$is_addr:$port#233boy-$net-$is_addr"
+            is_client_addr=${is_addr#[}
+            is_client_addr=${is_client_addr%]}
+            is_client_json=$(jq -n --arg tag "233boy-$net-$is_client_addr" --arg server "$is_client_addr" --argjson port "$port" --arg password "$password" --arg pin "$is_cert_spki_sha256" '{type:"anytls",tag:$tag,server:$server,server_port:$port,password:$password,tls:{enabled:true,certificate_public_key_sha256:[$pin]}}')
         fi
         ;;
     direct)
@@ -1487,9 +1529,21 @@ info() {
     if [[ $is_url ]]; then
         msg "------------- ${info_list[12]} -------------"
         msg "\e[4;${is_color}m${is_url}\e[0m"
-        [[ $is_insecure ]] && {
-            warn "某些客户端如(V2rayN 等)导入URL需手动将: 跳过证书验证(allowInsecure) 设置为 true, 或打开: 允许不安全的连接"
-        }
+    fi
+    if [[ $is_client_json ]]; then
+        msg "------------- sing-box 客户端 JSON (严格证书验证) -------------"
+        jq <<<$is_client_json
+        case $net in
+        anytls)
+            warn "AnyTLS 标准 URI 无法携带证书固定信息；使用自签名证书时请优先使用上面的 sing-box 客户端 JSON."
+            ;;
+        tuic)
+            warn "TUIC 标准 URI 无法可靠携带 sing-box 公钥固定信息；请优先使用上面的 sing-box 客户端 JSON."
+            ;;
+        hysteria2)
+            warn "上方 URL 使用 Xray/v2rayN 的 pcs 参数；原生 sing-box 客户端请使用上面的客户端 JSON."
+            ;;
+        esac
     fi
     if [[ $is_no_auto_tls ]]; then
         msg "------------- no-auto-tls INFO -------------"
@@ -1634,23 +1688,27 @@ is_main_menu() {
         show_help
         ;;
     9)
-        ask list is_do_other "启用BBR 查看日志 测试运行 重装脚本 设置DNS"
+        ask list is_do_other "启用BBR 启用TCP-Fast-Open 查看日志 测试运行 重装脚本 设置DNS"
         case $REPLY in
         1)
             load bbr.sh
             _try_enable_bbr
             ;;
         2)
+            load tfo.sh
+            _enable_tfo
+            ;;
+        3)
             load log.sh
             log_set
             ;;
-        3)
+        4)
             get test-run
             ;;
-        4)
+        5)
             get reinstall
             ;;
-        5)
+        6)
             load dns.sh
             dns_set
             ;;
@@ -1683,6 +1741,10 @@ main() {
     bbr)
         load bbr.sh
         _try_enable_bbr
+        ;;
+    tfo | tcp-fast-open)
+        load tfo.sh
+        _enable_tfo
         ;;
     c | config | change)
         change ${@:2}

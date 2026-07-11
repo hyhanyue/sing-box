@@ -63,6 +63,7 @@ show_help() {
             # "   xapi [...]                                      同等于 $is_core api, 但 API 后端使用当前运行的 $is_core_name 服务\n"
             "其他:"
             "   bbr                                             启用 BBR, 如果支持"
+            "   tfo, tcp-fast-open                              启用 TCP Fast Open (客户端 + 服务端)"
             "   bin [...]                                       运行 $is_core_name 命令, 例如: $is_core bin help"
             "   [...] [...]                                     兼容绝大多数的 $is_core_name 命令, 例如: $is_core_name generate uuid"
             "   h, help                                         显示此帮助界面\n"
