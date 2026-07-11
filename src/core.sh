@@ -145,6 +145,8 @@ get_cert_fingerprints() {
 
     [[ $is_cert_sha256 =~ ^[0-9a-f]{64}$ ]] || err "无法生成有效的证书 SHA-256 指纹."
     [[ $is_cert_spki_sha256 ]] || err "无法生成有效的证书公钥 SPKI SHA-256 指纹."
+    is_cert_spki_sha256_url=$(jq -rn --arg pin "$is_cert_spki_sha256" '$pin | @uri')
+    [[ $is_cert_spki_sha256_url ]] || err "无法对证书公钥 SPKI SHA-256 指纹进行 URL 编码."
 }
 
 get_ip() {
@@ -1492,9 +1494,10 @@ info() {
         else
             is_info_show=(0 1 2 10 8 20 23)
             is_info_str=($is_protocol $is_addr $port $password tls certificate_public_key_sha256 $is_cert_spki_sha256)
-            # AnyTLS URI deliberately has no standard certificate-pin field.
-            # The URI is address/auth only; use the JSON below for strict TLS.
-            is_url="anytls://$password@$is_addr:$port#233boy-$net-$is_addr"
+            # Client-specific extension: official AnyTLS URI does not define
+            # this field, but compatible clients can import the sing-box SPKI
+            # pin directly. Percent-encode base64 characters for URI safety.
+            is_url="anytls://$password@$is_addr:$port?certificate_public_key_sha256=$is_cert_spki_sha256_url#233boy-$net-$is_addr"
             is_client_addr=${is_addr#[}
             is_client_addr=${is_client_addr%]}
             is_client_json=$(jq -n --arg tag "233boy-$net-$is_client_addr" --arg server "$is_client_addr" --argjson port "$port" --arg password "$password" --arg pin "$is_cert_spki_sha256" '{type:"anytls",tag:$tag,server:$server,server_port:$port,password:$password,tls:{enabled:true,certificate_public_key_sha256:[$pin]}}')
@@ -1535,7 +1538,7 @@ info() {
         jq <<<$is_client_json
         case $net in
         anytls)
-            warn "AnyTLS 标准 URI 无法携带证书固定信息；使用自签名证书时请优先使用上面的 sing-box 客户端 JSON."
+            warn "URL 中的 certificate_public_key_sha256 是本 fork 的客户端扩展参数；不支持该参数的客户端请使用上面的 sing-box 客户端 JSON."
             ;;
         tuic)
             warn "TUIC 标准 URI 无法可靠携带 sing-box 公钥固定信息；请优先使用上面的 sing-box 客户端 JSON."

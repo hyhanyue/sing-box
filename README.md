@@ -47,7 +47,7 @@
 
 使用 `certificate_public_key_sha256` 的客户端需要 sing-box 1.13.0 或更高版本。
 
-AnyTLS 官方 URI 没有标准证书固定参数。IP 直连且使用自签名证书时，请使用脚本信息页输出的 sing-box 客户端 JSON；该 JSON 会设置 `certificate_public_key_sha256`，无需域名或跳过证书验证。
+AnyTLS 官方 URI 没有标准证书固定参数。本 fork 会为指定客户端在 IP 直连 URL 中附加经过百分号编码的 `certificate_public_key_sha256` 扩展参数，同时输出标准 sing-box 客户端 JSON。不识别扩展参数的客户端应使用 JSON；两种方式都不需要域名或跳过证书验证。
 
 # TCP Fast Open
 
@@ -104,7 +104,7 @@ bash <(wget -qO- https://raw.githubusercontent.com/hyhanyue/sing-box/main/instal
 使用：`sing-box help`
 
 ```
-sing-box script v1.19 (personal fork)
+sing-box script v1.20 (personal fork)
 Usage: sing-box [options]... [args]...
 
 基本:
