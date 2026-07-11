@@ -110,7 +110,7 @@ if ! type -P shuf &>/dev/null; then
 fi
 
 is_random_ss_method=${ss_method_list[$(shuf -i 4-6 -n1)]} # random only use ss2022
-is_random_servername=${servername_list[$(shuf -i 0-${#servername_list[@]} -n1) - 1]}
+is_random_servername=${servername_list[$(shuf -i 0-$((${#servername_list[@]} - 1)) -n1)]}
 
 msg() {
     echo -e "$@"
@@ -150,12 +150,26 @@ get_cert_fingerprints() {
 }
 
 get_ip() {
-    [[ $ip || $is_no_auto_tls || $is_gen || $is_dont_get_ip ]] && return
-    export "$(_wget -4 -qO- https://one.one.one.one/cdn-cgi/trace | grep ip=)" &>/dev/null
-    [[ ! $ip ]] && export "$(_wget -6 -qO- https://one.one.one.one/cdn-cgi/trace | grep ip=)" &>/dev/null
+    [[ $ip && $is_geo ]] && return
+    [[ $is_no_auto_tls || $is_gen || $is_dont_get_ip ]] && return
+    is_ip_trace=$(_wget -4 -qO- https://one.one.one.one/cdn-cgi/trace 2>/dev/null)
+    [[ ! $(grep '^ip=' <<<$is_ip_trace) ]] && is_ip_trace=$(_wget -6 -qO- https://one.one.one.one/cdn-cgi/trace 2>/dev/null)
+    ip=$(sed -n 's/^ip=//p' <<<$is_ip_trace | head -n1)
+    is_geo=$(sed -n 's/^loc=//p' <<<$is_ip_trace | head -n1 | tr 'a-z' 'A-Z')
+    export ip is_geo
     [[ ! $ip ]] && {
         err "获取服务器 IP 失败.."
     }
+}
+
+get_node_alias() {
+    get_ip
+    [[ $is_geo =~ ^[A-Z]{2}$ ]] || is_geo=IP
+    is_node_protocol=${1:-$is_protocol}
+    is_node_protocol=$(tr 'a-z' 'A-Z' <<<$is_node_protocol)
+    [[ $is_node_protocol ]] || is_node_protocol=NODE
+    is_node_alias="$is_geo-$is_node_protocol"
+    is_node_alias_url=$(jq -rn --arg alias "$is_node_alias" '$alias | @uri')
 }
 
 get_port() {
@@ -1389,6 +1403,7 @@ info() {
     if [[ ! $is_protocol ]]; then
         get info $1
     fi
+    get_node_alias "$is_protocol"
     # is_color=$(shuf -i 41-45 -n1)
     is_color=44
     case $net in
@@ -1398,7 +1413,7 @@ info() {
             is_can_change=(0 1 2 3 5)
             is_info_show=(0 1 2 3 4 6 7 8)
             [[ $is_protocol == 'vmess' ]] && {
-                is_vmess_url=$(jq -c '{v:2,ps:'\"233boy-$net-$host\"',add:'\"$is_addr\"',port:'\"$is_https_port\"',id:'\"$uuid\"',aid:"0",net:'\"$net\"',host:'\"$host\"',path:'\"$path\"',tls:'\"tls\"'}' <<<{})
+                is_vmess_url=$(jq -c --arg alias "$is_node_alias" '{v:2,ps:$alias,add:'\"$is_addr\"',port:'\"$is_https_port\"',id:'\"$uuid\"',aid:"0",net:'\"$net\"',host:'\"$host\"',path:'\"$path\"',tls:'\"tls\"'}' <<<{})
                 is_url=vmess://$(echo -n $is_vmess_url | base64 -w 0)
             } || {
                 [[ $is_protocol == "trojan" ]] && {
@@ -1407,7 +1422,7 @@ info() {
                     is_can_change=(0 1 2 3 4)
                     is_info_show=(0 1 2 10 4 6 7 8)
                 }
-                is_url="$is_protocol://$uuid@$host:$is_https_port?encryption=none&security=tls&type=$net&host=$host&path=$path#233boy-$net-$host"
+                is_url="$is_protocol://$uuid@$host:$is_https_port?encryption=none&security=tls&type=$net&host=$host&path=$path#$is_node_alias_url"
             }
             [[ $is_caddy ]] && is_can_change+=(11)
             is_info_str=($is_protocol $is_addr $is_https_port $uuid $net $host $path 'tls')
@@ -1429,21 +1444,21 @@ info() {
                 is_info_str+=(tls h3 pinnedPeerCertSha256 $is_cert_sha256)
                 is_quic_add=",tls:\"tls\",alpn:\"h3\",insecure:\"0\",allowInsecure:\"0\",pcs:\"$is_cert_sha256\",vcn:\"\""
             }
-            is_vmess_url=$(jq -c "{v:2,ps:\"233boy-${net}-$is_addr\",add:\"$is_addr\",port:\"$port\",id:\"$uuid\",aid:\"0\",net:\"$net\",type:\"$is_type\"$is_quic_add}" <<<{})
+            is_vmess_url=$(jq -c "{v:2,ps:\"$is_node_alias\",add:\"$is_addr\",port:\"$port\",id:\"$uuid\",aid:\"0\",net:\"$net\",type:\"$is_type\"$is_quic_add}" <<<{})
             is_url=vmess://$(echo -n $is_vmess_url | base64 -w 0)
         fi
         ;;
     ss)
         is_can_change=(0 1 4 6)
         is_info_show=(0 1 2 10 11)
-        is_url="ss://$(echo -n ${ss_method}:${ss_password} | base64 -w 0)@${is_addr}:${port}#233boy-$net-${is_addr}"
+        is_url="ss://$(echo -n ${ss_method}:${ss_password} | base64 -w 0)@${is_addr}:${port}#$is_node_alias_url"
         is_info_str=($is_protocol $is_addr $port $ss_password $ss_method)
         ;;
     trojan)
         get_cert_fingerprints
         is_can_change=(0 1 4)
         is_info_show=(0 1 2 10 4 8 20 22)
-        is_url="$is_protocol://$password@$is_addr:$port?type=tcp&security=tls&insecure=0&allowInsecure=0&pcs=$is_cert_sha256&vcn=#233boy-$net-$is_addr"
+        is_url="$is_protocol://$password@$is_addr:$port?type=tcp&security=tls&insecure=0&allowInsecure=0&pcs=$is_cert_sha256&vcn=#$is_node_alias_url"
         is_info_str=($is_protocol $is_addr $port $password tcp tls pinnedPeerCertSha256 $is_cert_sha256)
         ;;
     hy*)
@@ -1452,11 +1467,11 @@ info() {
         is_info_show=(0 1 2 10 8 9 20 22 23)
         # Xray/v2rayN uses pcs. Native sing-box clients should use the JSON
         # shown below because Hysteria2's standard URI cannot carry an SPKI pin.
-        is_url="$is_protocol://$password@$is_addr:$port?alpn=h3&insecure=0&allowInsecure=0&pcs=$is_cert_sha256&vcn=#233boy-$net-$is_addr"
+        is_url="$is_protocol://$password@$is_addr:$port?alpn=h3&insecure=0&allowInsecure=0&pcs=$is_cert_sha256&vcn=#$is_node_alias_url"
         is_info_str=($is_protocol $is_addr $port $password tls h3 pinnedPeerCertSha256 $is_cert_sha256 $is_cert_spki_sha256)
         is_client_addr=${is_addr#[}
         is_client_addr=${is_client_addr%]}
-        is_client_json=$(jq -n --arg tag "233boy-$net-$is_client_addr" --arg server "$is_client_addr" --argjson port "$port" --arg password "$password" --arg pin "$is_cert_spki_sha256" '{type:"hysteria2",tag:$tag,server:$server,server_port:$port,password:$password,tls:{enabled:true,alpn:["h3"],certificate_public_key_sha256:[$pin]}}')
+        is_client_json=$(jq -n --arg tag "$is_node_alias" --arg server "$is_client_addr" --argjson port "$port" --arg password "$password" --arg pin "$is_cert_spki_sha256" '{type:"hysteria2",tag:$tag,server:$server,server_port:$port,password:$password,tls:{enabled:true,alpn:["h3"],certificate_public_key_sha256:[$pin]}}')
         ;;
     tuic)
         get_cert_fingerprints
@@ -1464,11 +1479,11 @@ info() {
         is_info_show=(0 1 2 3 10 8 9 20 21 23)
         # TUIC URI has no portable certificate-pin parameter. Keep the URL
         # free of insecure flags and provide an authoritative sing-box JSON.
-        is_url="$is_protocol://$uuid:$password@$is_addr:$port?alpn=h3&congestion_control=bbr#233boy-$net-$is_addr"
+        is_url="$is_protocol://$uuid:$password@$is_addr:$port?alpn=h3&congestion_control=bbr#$is_node_alias_url"
         is_info_str=($is_protocol $is_addr $port $uuid $password tls h3 certificate_public_key_sha256 bbr $is_cert_spki_sha256)
         is_client_addr=${is_addr#[}
         is_client_addr=${is_client_addr%]}
-        is_client_json=$(jq -n --arg tag "233boy-$net-$is_client_addr" --arg server "$is_client_addr" --argjson port "$port" --arg uuid "$uuid" --arg password "$password" --arg pin "$is_cert_spki_sha256" '{type:"tuic",tag:$tag,server:$server,server_port:$port,uuid:$uuid,password:$password,congestion_control:"bbr",tls:{enabled:true,alpn:["h3"],certificate_public_key_sha256:[$pin]}}')
+        is_client_json=$(jq -n --arg tag "$is_node_alias" --arg server "$is_client_addr" --argjson port "$port" --arg uuid "$uuid" --arg password "$password" --arg pin "$is_cert_spki_sha256" '{type:"tuic",tag:$tag,server:$server,server_port:$port,uuid:$uuid,password:$password,congestion_control:"bbr",tls:{enabled:true,alpn:["h3"],certificate_public_key_sha256:[$pin]}}')
         ;;
     reality)
         is_color=41
@@ -1482,7 +1497,7 @@ info() {
             is_info_show=(${is_info_show[@]/15/})
         }
         is_info_str=($is_protocol $is_addr $port $uuid $is_flow $is_net_type reality $is_servername chrome $is_public_key)
-        is_url="$is_protocol://$uuid@$is_addr:$port?encryption=none&security=reality&flow=$is_flow&type=$is_net_type&sni=$is_servername&pbk=$is_public_key&fp=chrome#233boy-$net-$is_addr"
+        is_url="$is_protocol://$uuid@$is_addr:$port?encryption=none&security=reality&flow=$is_flow&type=$is_net_type&sni=$is_servername&pbk=$is_public_key&fp=chrome#$is_node_alias_url"
         ;;
     anytls)
         get_cert_fingerprints
@@ -1490,17 +1505,17 @@ info() {
         if [[ $is_anytls_domain ]]; then
             is_info_show=(0 1 2 10 8)
             is_info_str=($is_protocol $is_anytls_domain $port $password tls)
-            is_url="anytls://$password@$is_anytls_domain:$port#233boy-$net-$is_anytls_domain"
+            is_url="anytls://$password@$is_anytls_domain:$port#$is_node_alias_url"
         else
             is_info_show=(0 1 2 10 8 20 23)
             is_info_str=($is_protocol $is_addr $port $password tls certificate_public_key_sha256 $is_cert_spki_sha256)
             # Client-specific extension: official AnyTLS URI does not define
             # this field, but compatible clients can import the sing-box SPKI
             # pin directly. Percent-encode base64 characters for URI safety.
-            is_url="anytls://$password@$is_addr:$port?certificate_public_key_sha256=$is_cert_spki_sha256_url#233boy-$net-$is_addr"
+            is_url="anytls://$password@$is_addr:$port?certificate_public_key_sha256=$is_cert_spki_sha256_url#$is_node_alias_url"
             is_client_addr=${is_addr#[}
             is_client_addr=${is_client_addr%]}
-            is_client_json=$(jq -n --arg tag "233boy-$net-$is_client_addr" --arg server "$is_client_addr" --argjson port "$port" --arg password "$password" --arg pin "$is_cert_spki_sha256" '{type:"anytls",tag:$tag,server:$server,server_port:$port,password:$password,tls:{enabled:true,certificate_public_key_sha256:[$pin]}}')
+            is_client_json=$(jq -n --arg tag "$is_node_alias" --arg server "$is_client_addr" --argjson port "$port" --arg password "$password" --arg pin "$is_cert_spki_sha256" '{type:"anytls",tag:$tag,server:$server,server_port:$port,password:$password,tls:{enabled:true,certificate_public_key_sha256:[$pin]}}')
         fi
         ;;
     direct)
@@ -1512,7 +1527,7 @@ info() {
         is_can_change=(0 1 12 4)
         is_info_show=(0 1 2 19 10)
         is_info_str=($is_protocol $is_addr $port $is_socks_user $is_socks_pass)
-        is_url="socks://$(echo -n ${is_socks_user}:${is_socks_pass} | base64 -w 0)@${is_addr}:${port}#233boy-$net-${is_addr}"
+        is_url="socks://$(echo -n ${is_socks_user}:${is_socks_pass} | base64 -w 0)@${is_addr}:${port}#$is_node_alias_url"
         ;;
     esac
     [[ $is_dont_show_info || $is_gen || $is_dont_auto_exit ]] && return # dont show info

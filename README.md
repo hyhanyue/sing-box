@@ -103,12 +103,14 @@ bash <(wget -qO- https://raw.githubusercontent.com/hyhanyue/sing-box/main/instal
 
 本 fork 安装时只创建 sing-box 基础配置和系统服务，不会自动创建 VLESS-REALITY 或其他节点。安装完成后使用 `sing-box add` 选择协议，或通过快捷命令添加，例如 `sing-box add anytls`、`sing-box add trojan`。
 
+节点别名会复用获取公网 IP 时 Cloudflare 返回的 `loc` 国家/地区代码，并按“地理位置-协议”生成，例如 `US-TROJAN`、`JP-ANYTLS`。定位失败时使用 `IP-协议`，不会因为 GeoIP 查询失败阻止配置生成。
+
 # 帮助
 
 使用：`sing-box help`
 
 ```
-sing-box script v1.22 (personal fork)
+sing-box script v1.23 (personal fork)
 Usage: sing-box [options]... [args]...
 
 基本:
