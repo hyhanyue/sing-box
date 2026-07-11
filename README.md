@@ -91,6 +91,14 @@ TCP Fast Open 只减少新建 TCP 连接的握手延迟，不提高已建立连�
 
 安装及使用：https://233boy.com/sing-box/sing-box-script/
 
+本 fork 一键安装：
+
+```bash
+bash <(wget -qO- https://raw.githubusercontent.com/hyhanyue/sing-box/main/install.sh)
+```
+
+安装后执行 `sing-box update sh` 会从 `hyhanyue/sing-box` 检查并下载对应版本 tag，不会切回原作者脚本。
+
 # 帮助
 
 使用：`sing-box help`

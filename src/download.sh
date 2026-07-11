@@ -6,14 +6,18 @@ get_latest_version() {
         ;;
     sh)
         name="$is_core_name 脚本"
-        url="https://api.github.com/repos/$is_sh_repo/releases/latest?v=$RANDOM"
+        url="https://raw.githubusercontent.com/$is_sh_repo/$is_sh_branch/sing-box.sh?v=$RANDOM"
         ;;
     caddy)
         name="Caddy"
         url="https://api.github.com/repos/$is_caddy_repo/releases/latest?v=$RANDOM"
         ;;
     esac
-    latest_ver=$(_wget -qO- $url | grep tag_name | grep -E -o 'v([0-9.]+)')
+    if [[ $1 == sh ]]; then
+        latest_ver=$(_wget -qO- "$url" | sed -n 's/^is_sh_ver=//p' | head -n1)
+    else
+        latest_ver=$(_wget -qO- "$url" | grep tag_name | grep -E -o 'v([0-9.]+)')
+    fi
     [[ ! $latest_ver ]] && {
         err "获取 ${name} 最新版本失败."
     }
@@ -40,9 +44,9 @@ download() {
     sh)
         name="$is_core_name 脚本"
         tmpfile=$tmpdir/sh.tar.gz
-        link="https://github.com/${is_sh_repo}/releases/download/${latest_ver}/code.tar.gz"
+        link="https://github.com/${is_sh_repo}/archive/refs/tags/${latest_ver}.tar.gz"
         download_file
-        tar zxf $tmpfile -C $is_sh_dir
+        tar zxf $tmpfile --strip-components 1 -C $is_sh_dir
         chmod +x $is_sh_bin ${is_sh_bin/$is_core/sb}
         ;;
     caddy)
