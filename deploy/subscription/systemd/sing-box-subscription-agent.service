@@ -1,0 +1,16 @@
+[Unit]
+Description=sing-box outbound subscription node agent
+Wants=network-online.target
+After=network-online.target sing-box.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/sing-box sub agent-run
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

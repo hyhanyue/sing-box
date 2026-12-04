@@ -385,10 +385,15 @@ create() {
             msg
             return
         }
-        # del old file
-        [[ $is_config_file ]] && is_no_del_msg=1 && del $is_config_file
-        # save json to file
-        cat <<<$is_new_json >$is_json_file
+        if [[ -d $is_core_dir/subscription-node ]]; then
+            local old_config=()
+            [[ $is_config_file ]] && old_config=("$is_conf_dir/$is_config_file")
+            SING_BOX_HOME="$is_core_dir" python3 -B "$is_sh_dir/src/subscription/node.py" write "$is_json_file" "${old_config[@]}" <<<"$is_new_json" || exit 1
+            [[ $is_config_file ]] && is_no_del_msg=1 && is_subscription_file_replaced=1 del "$is_config_file"
+        else
+            [[ $is_config_file ]] && is_no_del_msg=1 && del "$is_config_file"
+            cat <<<"$is_new_json" >"$is_json_file"
+        fi
         if [[ $is_new_install ]]; then
             # config.json
             create config.json
@@ -705,7 +710,13 @@ del() {
             msg "\n是否删除配置文件?: $is_config_file"
             pause
         fi
-        rm -rf $is_conf_dir/"$is_config_file"
+        if [[ $is_subscription_file_replaced ]]; then
+            : # The subscription helper already replaced or renamed this file under its lock.
+        elif [[ -d $is_core_dir/subscription-node ]]; then
+            SING_BOX_HOME="$is_core_dir" python3 -B "$is_sh_dir/src/subscription/node.py" delete "$is_conf_dir/$is_config_file" || exit 1
+        else
+            rm -rf $is_conf_dir/"$is_config_file"
+        fi
         [[ ! $is_new_json ]] && manage restart &
         [[ ! $is_no_del_msg ]] && _green "\n已删除: $is_config_file\n"
 
@@ -729,7 +740,52 @@ del() {
     [[ $is_dont_auto_exit ]] && unset is_config_file
 }
 
-# uninstall
+# Retire remote accounts while the publisher can still retry and the local core can restart.
+uninstall_subscription() {
+    if [[ -f $is_core_dir/subscription/state.json ]]; then
+        (
+            cd "$is_sh_dir/src/subscription" || exit 1
+            SING_BOX_HOME="$is_core_dir" python3 -B -c 'import hub; raise SystemExit(0 if hub.retire_all() else 2)'
+        ) || err "订阅来源清理尚未全部确认。状态与定时任务已保留，恢复来源后重新执行卸载。"
+    fi
+    local service=sing-box-subscription
+    if [[ $is_systemd ]]; then
+        local units=/etc/systemd/system
+        if [[ -f $units/$service-tick.timer || -f $units/$service-tick.service || -f $units/$service.service || -f $units/$service-agent.service ]]; then
+            if [[ -f $units/$service-tick.timer ]]; then
+                systemctl disable --now "$service-tick.timer" || err "停止订阅定时器失败"
+            fi
+            if [[ -f $units/$service-tick.service ]]; then
+                systemctl stop "$service-tick.service" || err "停止订阅同步失败"
+            fi
+            if [[ -f $units/$service.service ]]; then
+                systemctl disable --now "$service.service" || err "停止订阅服务失败"
+            fi
+            if [[ -f $units/$service-agent.service ]]; then
+                systemctl disable --now "$service-agent.service" || err "停止从节点注册服务失败"
+            fi
+            rm -f "$units/$service-tick.timer" "$units/$service-tick.service" "$units/$service.service" "$units/$service-agent.service"
+            systemctl daemon-reload
+        fi
+    elif [[ $is_openrc ]]; then
+        local unit
+        for unit in "$service-tick" "$service-agent" "$service"; do
+            if [[ -f /etc/init.d/$unit ]]; then
+                if rc-service "$unit" status >/dev/null 2>&1; then
+                    rc-service "$unit" stop || err "停止 $unit 失败"
+                fi
+                rc-update del "$unit" default >/dev/null 2>&1
+                rm -f "/etc/init.d/$unit"
+            fi
+        done
+    fi
+    if [[ -f $is_caddy_dir/sites/$service.conf ]]; then
+        rm -f "$is_caddy_dir/sites/$service.conf"
+        [[ $is_caddy && $REPLY != 2 ]] && manage restart caddy
+    fi
+    return 0
+}
+
 uninstall() {
     if [[ $is_caddy ]]; then
         is_tmp_list=("卸载 $is_core_name" "卸载 ${is_core_name} & Caddy")
@@ -737,6 +793,7 @@ uninstall() {
     else
         ask string y "是否卸载 ${is_core_name}? [y]:"
     fi
+    uninstall_subscription
     manage stop &>/dev/null
     manage disable &>/dev/null
     rm -rf $is_core_dir $is_log_dir $is_sh_bin ${is_sh_bin/$is_core/sb}
@@ -1276,7 +1333,11 @@ get() {
         esac
         [[ $net ]] && return # if net exist, dont need more json args
         [[ $host && $is_lower =~ "tls" ]] && {
-            [[ ! $path ]] && path="/$uuid"
+            # Clients see the transport path, so it needs randomness independent of the login.
+            if [[ ! $path ]]; then
+                get_uuid
+                path="/$tmp_uuid"
+            fi
             is_path_host_json=",path:\"$path\",headers:{host:\"$host\"}"
         }
         case $is_lower in
@@ -1657,6 +1718,12 @@ update() {
             msg "\n$is_show_name 当前已经是最新版本了.\n"
             exit
         }
+        if [[ $is_update_name == sh && $is_run_ver =~ ^v[0-9]+(\.[0-9]+)*$ && $latest_ver =~ ^v[0-9]+(\.[0-9]+)*$ ]]; then
+            if [[ $(printf '%s\n' "$is_run_ver" "$latest_ver" | sort -V | head -n1) == "$latest_ver" ]]; then
+                msg "\n本机脚本 $is_run_ver 高于已发布的 $latest_ver，已保留本机版本。\n"
+                return 0
+            fi
+        fi
         msg "\n发现 $is_show_name 新版本: $(_green $latest_ver)\n"
         is_new_ver=$latest_ver
     fi

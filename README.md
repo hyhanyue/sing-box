@@ -105,12 +105,24 @@ bash <(wget -qO- https://raw.githubusercontent.com/hyhanyue/sing-box/main/instal
 
 节点别名会复用获取公网 IP 时 Cloudflare 返回的 `loc` 国家/地区代码，并按“地理位置-协议”生成，例如 `US-TROJAN`、`JP-ANYTLS`。定位失败时使用 `IP-协议`，不会因为 GeoIP 查询失败阻止配置生成。
 
+# 配置中心与多机订阅
+
+可从现有服务器中选一台作为 HTTPS 配置中心。中心执行 `sing-box sub invite --ip 服务器出口IP` 签发一次性注册码。在新服务器执行 `sing-box sub join https://你的中心域名 --enable`，输入注册码后，从节点服务会主动连接、领取本机配置并上报节点。中心按实际出口 IP 和机器独有的 Ed25519 签名验证每次上报。`sing-box sub status` 可查看已注册的机器，`sing-box sub nodes` 可查看全部节点。
+
+每位接收者拥有专属链接和节点账号。小火箭与 FlClash 可以使用同一个地址。VLESS、AnyTLS 和 Trojan 的节点清单每天按指定时区更新，接收者的 UUID 和密码在授权期间保持稳定。
+
+在中心使用 `sing-box sub grant 名称` 分享，使用 `sing-box sub revoke 名称` 撤销。撤销会立即关闭订阅下载，从节点下一次联系中心（默认每 15 秒）时移除这个人的节点凭据。中心等每台机器应用并确认后才报告完成。失联期间仍可能使用缓存凭据，可在 `sing-box sub status` 查看。应用账号变更会重启该机的 sing-box 服务。
+
+使用 `sing-box sub nodes` 查看节点名，`sing-box sub tag` 为节点或整台机器设置标签。FlClash 配置会按标签生成故障切换和延迟优选组。FancySS 可从按标签筛选的专用订阅导入候选节点。
+
+安装步骤和三台服务器的示例见[多机订阅部署](docs/subscription.md)。路由器的订阅格式、候选范围和证书支持见[FancySS 标签与故障切换](docs/fancyss.md)。路由器上还有其他订阅或手动节点时，可使用[混合节点列表的标签故障切换补丁](deploy/fancyss/README.md)。
+
 # 帮助
 
 使用：`sing-box help`
 
 ```
-sing-box script v1.24 (personal fork)
+sing-box script v1.25 (personal fork)
 Usage: sing-box [options]... [args]...
 
 基本:
@@ -127,6 +139,7 @@ Usage: sing-box [options]... [args]...
    i, info [name]                                  查看配置
    qr [name]                                       二维码信息
    url [name]                                      URL 信息
+   sub --help                                      配置中心、节点注册、订阅授权与撤销
    log                                             查看日志
 更改:
    full [name] [...]                               更改多个参数

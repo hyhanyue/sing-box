@@ -1,0 +1,54 @@
+--- a/fancyss/scripts/ss_status_main.sh
++++ b/fancyss/scripts/ss_status_main.sh
+@@ -26,10 +26,15 @@
+ pick_fastest_webtest_node() {
+ 	local current_id="$1"
+ 	local result_file="${2:-/tmp/upload/webtest_bakcup.txt}"
++	local pool_tag="$3"
++	local jq_bin=""
+ 	local latency=""
+ 	local node_id=""
+ 
+ 	[ -s "${result_file}" ] || return 1
++	if [ -n "${pool_tag}" ];then
++		jq_bin="$(pick_jq_bin)" || return 1
++	fi
+ 	awk -F '>' -v current="${current_id}" '
+ 		$1 ~ /^[0-9]+$/ && $1 != current {
+ 			if (!seen[$1]) {
+@@ -50,6 +55,14 @@
+ 	do
+ 		[ -n "${node_id}" ] || continue
+ 		if fss_node_id_exists "${node_id}";then
++			if [ -n "${pool_tag}" ];then
++				local candidate="$(get_node_name_by_id "${node_id}")"
++				[ "${candidate#【}" != "${candidate}" ] || continue
++				"${jq_bin}" -en --arg name "${candidate}" --arg tag "${pool_tag}" '
++					$name | capture("\\A(?<prefix>(?:【[\\p{L}\\p{N}_.-]{1,48}】)+) .")
++					| .prefix[1:-1] | split("】【") | index($tag) != null
++				' >/dev/null || continue
++			fi
+ 			printf '%s\n' "${node_id}"
+ 			return 0
+ 		fi
+@@ -242,13 +255,18 @@
+ 		run start-stop-daemon -S -q -b -x /koolshare/ss/ssconfig.sh -- restart
+ 	elif [ "$ss_failover_s4_1" == "2" ];then
+ 		if [ "$ss_failover_s4_2" == "3" ];then
+-			if [ ! -f "/tmp/upload/webtest_bakcup.txt" ];then
++			local pool_tag="$(dbus get ss_failover_pool_tag)"
++			if [ -z "${pool_tag}" ] && [ ! -f "/tmp/upload/webtest_bakcup.txt" ];then
+ 				LOGM "$LOGTIME1 fancyss：没有找到web延迟测试结果，采取切换到下个节点的策略..."
+ 				ss_failover_s4_2="2"
+ 			fi
+ 			local CURR_NODE=${current_id}
+-			local FAST_NODE=$(pick_fastest_webtest_node "${CURR_NODE}" "/tmp/upload/webtest_bakcup.txt")
++			local FAST_NODE=$(pick_fastest_webtest_node "${CURR_NODE}" "/tmp/upload/webtest_bakcup.txt" "${pool_tag}")
+ 			if [ -z "${FAST_NODE}" ];then
++				if [ -n "${pool_tag}" ];then
++					LOGM "$LOGTIME1 fancyss：标签池内没有带有效测速结果的备用节点，保留当前节点。"
++					return 0
++				fi
+ 				LOGM "$LOGTIME1 fancyss：没有找到web延迟测试最低的节点，采取切换到下个节点的策略..."
+ 				ss_failover_s4_2="2"
+ 			fi

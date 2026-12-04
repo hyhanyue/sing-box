@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+
+description="sing-box subscription HTTP server"
+supervisor="supervise-daemon"
+command="/usr/local/bin/sing-box"
+command_args="sub serve"
+respawn_delay=5
+error_log="/var/log/sing-box/subscription.log"
+umask 077
+
+depend() {
+    need net
+}

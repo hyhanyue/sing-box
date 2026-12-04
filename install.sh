@@ -102,10 +102,10 @@ load() {
     . $is_sh_dir/src/$1
 }
 
-# wget add --no-check-certificate
+# Downloads use the system CA trust store.
 _wget() {
     [[ $proxy ]] && export https_proxy=$proxy
-    wget --no-check-certificate $*
+    wget "$@"
 }
 
 # print a mesage
@@ -334,6 +334,16 @@ main() {
     [[ $proxy ]] && msg warn "使用代理: ${yellow}$proxy${none}"
     # create tmpdir
     mkdir -p $tmpdir
+    # Minimal images may not have a trust bundle yet. Install it before fetching code.
+    if [[ ! -s /etc/ssl/certs/ca-certificates.crt && ! -s /etc/pki/tls/certs/ca-bundle.crt && ! -s /etc/ssl/ca-bundle.pem && ! -s /etc/ssl/cert.pem ]]; then
+        if [[ $cmd =~ apk ]]; then
+            apk add --no-cache ca-certificates || err "系统 CA 证书安装失败"
+        elif [[ $cmd =~ zypper ]]; then
+            "$cmd" --non-interactive install ca-certificates || err "系统 CA 证书安装失败"
+        else
+            "$cmd" install -y ca-certificates || err "系统 CA 证书安装失败"
+        fi
+    fi
     # if is_core_file, copy file
     [[ $is_core_file ]] && {
         cp -f $is_core_file $is_core_ok

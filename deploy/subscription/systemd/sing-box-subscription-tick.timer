@@ -1,0 +1,10 @@
+[Unit]
+Description=Check sing-box subscription schedule and pending authorizations each minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,17 @@
+[Unit]
+Description=sing-box subscription HTTP server
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/sing-box sub serve
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/etc/sing-box/subscription
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

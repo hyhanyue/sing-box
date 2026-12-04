@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh sing-box inventory and reconcile pending authorizations
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/sing-box sub tick
+UMask=0077

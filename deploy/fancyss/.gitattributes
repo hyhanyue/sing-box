@@ -1,0 +1,2 @@
+# Unified-diff context keeps the upstream shell file's indentation.
+tag-failover.patch -whitespace

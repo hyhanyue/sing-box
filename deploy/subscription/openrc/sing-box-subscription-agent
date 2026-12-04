@@ -1,0 +1,14 @@
+#!/sbin/openrc-run
+
+description="sing-box outbound subscription node agent"
+supervisor="supervise-daemon"
+command="/usr/local/bin/sing-box"
+command_args="sub agent-run"
+respawn_delay=5
+error_log="/var/log/sing-box/subscription-agent.log"
+umask 077
+
+depend() {
+    need net
+    after sing-box
+}

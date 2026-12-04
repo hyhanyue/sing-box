@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+
+description="sing-box subscription scheduler"
+supervisor="supervise-daemon"
+command="/bin/sh"
+command_args="/etc/sing-box/sh/deploy/subscription/openrc/tick-loop.sh"
+respawn_delay=5
+error_log="/var/log/sing-box/subscription.log"
+umask 077
+
+depend() {
+    need net
+}

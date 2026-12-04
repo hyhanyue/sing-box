@@ -1,0 +1,144 @@
+# 从节点主动注册到 HTTPS 配置中心
+
+现有三台服务器可选一台兼任配置中心，另外两台运行从节点服务。中心负责签发个人订阅、保存节点清单及每个人的授权。从节点主动通过 HTTPS 注册，领取属于本机的账号变更，应用后上报节点清单和执行结果。中心只需要一个可访问的 HTTPS 地址。新增服务器可以直接加入，中心无需持有各节点的 SSH 私钥。
+
+各机准备本分支的脚本、Python 3.9+、OpenSSL 3+ 和系统 CA 证书。中心准备系统时区数据（`tzdata`）、指向自己的订阅域名以及提供 TLS 的 Caddy。从节点出站能访问该域名，各节点原有的代理端口要能被客户端访问。以下管理命令使用 root 执行。
+
+## 安装本次交付的脚本
+
+已有本 fork 标准安装的机器，可以把交付的 `sing-box-1.25.tar.gz` 复制到服务器，再从存放压缩包的目录更新脚本。以下命令只解包脚本与服务模板。
+
+```sh
+tar -xzf sing-box-1.25.tar.gz -C /etc/sing-box/sh --strip-components=1 \
+  sing-box-1.25/install.sh sing-box-1.25/sing-box.sh sing-box-1.25/src sing-box-1.25/deploy/subscription
+chmod 0755 /etc/sing-box/sh/sing-box.sh
+sing-box sub --help
+```
+
+新机器可以完整解包，在 `sing-box-1.25` 目录中执行 `bash install.sh --local-install`。完成基础安装后，通过 `sing-box add` 添加节点。
+
+`sing-box update sh` 按 GitHub 默认分支上的版本下载对应标签。若本机脚本版本更新，自动检查会保留本机版本。使用本地交付包期间，也可继续用同一来源的脚本包更新。
+
+## 初始化中心与日程
+
+在中心执行以下示例。`sub.example.net` 换成你的订阅域名，`local.example.net` 换成客户端连接中心这台机器上的代理时使用的地址。中心也提供代理时才需要第二行。
+
+```sh
+sing-box sub init sub.example.net
+sing-box sub source-add local local.example.net
+sing-box sub schedule 03:15 Asia/Shanghai
+```
+
+每天的时间和 IANA 时区由部署者设置。调度器约每分钟检查一次，到点各机同步节点清单。相同的接收者继续使用原链接、UUID 和密码。停机错过时间时会补最近应执行的一次，同一日夏令时回拨只刷新一次。主动刷新可执行 `sing-box sub sync`。
+
+## 启动 HTTPS 发布和调度
+
+在发布机按所用系统执行一组命令。服务文件随脚本安装在 `/etc/sing-box/sh/deploy/subscription`。先执行 `sub init`，再启动服务。
+
+**systemd**
+
+```sh
+cd /etc/sing-box/sh/deploy/subscription/systemd
+install -m 0644 sing-box-subscription.service sing-box-subscription-tick.service sing-box-subscription-tick.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now sing-box-subscription.service sing-box-subscription-tick.timer
+systemctl list-timers sing-box-subscription-tick.timer
+```
+
+**Alpine / OpenRC**
+
+```sh
+cd /etc/sing-box/sh/deploy/subscription/openrc
+for unit in sing-box-subscription sing-box-subscription-tick; do
+    install -m 0755 "$unit" "/etc/init.d/$unit"
+    rc-update add "$unit" default
+    rc-service "$unit" start
+done
+```
+
+OpenRC 用 `supervise-daemon` 守护发布进程和轮询进程。失败来源写入 `/var/log/sing-box/subscription.log`。systemd 下用 `journalctl -u sing-box-subscription-tick.service` 查看。
+
+本仓库生成的 Caddyfile 包含 `import /etc/caddy/sites/*.conf`。若使用自定义 Caddyfile，请加上此导入。选择独立的订阅域名，将外部 HTTPS 指向此 Caddy 站点。默认使用 443。若原有节点独占了 443，可在首次初始化时使用 `sing-box sub init sub.example.net --https-port 8443`，开放该端口并为订阅域名配置可验证的 TLS 证书。生成的订阅链接会带 `:8443`。
+
+```sh
+mkdir -p /etc/caddy/sites
+sing-box sub caddy > /etc/caddy/sites/sing-box-subscription.conf
+caddy validate --config /etc/caddy/Caddyfile
+# systemd
+systemctl restart caddy
+# Alpine / OpenRC 使用 rc-service caddy restart
+```
+
+发布程序默认监听 `127.0.0.1:18765`。Caddy 为订阅域名提供 TLS。只向接收者发送 HTTPS 地址，保持此站点及其上游代理的请求路径日志关闭，路径中的随机令牌可直接使用该授权。
+
+## 把一台新服务器挂到中心
+
+1. **在中心签发一次性注册码。** 知道服务器的出口 IP 时，用 `--ip` 将注册码限定给该地址，将下面的示例 IP 换成实际值。每台新机领取一个，默认 30 分钟内有效，使用 `--minutes` 可调整。注册码只在签发时显示。省略 `--ip` 时，中心会绑定首个成功认领者的连接 IP，因此要把码单独交给这台机器的管理员。发错注册码时用 `sing-box sub invite-clear` 作废所有尚未使用的注册码。
+
+   ```sh
+   sing-box sub invite --ip 203.0.113.8
+   ```
+
+2. **在新机主动加入。** 安装本包后执行下列命令，按提示粘贴注册码。从节点验证中心的 TLS 证书，在本机生成 Ed25519 密钥并向中心登记公钥。`--enable` 安装并启动 systemd 或 OpenRC 的常驻服务，开机自动上线。
+
+   ```sh
+   sing-box sub join https://sub.example.net --enable
+   ```
+
+   默认用本机短主机名作为来源名，中心从 Caddy 的注册连接读取公网 IP。多台 VPS 主机名相同时，分别用 `--name` 指定名称。节点经 NAT 出站或需要公开域名时，用 `--address` 指定订阅客户端实际可连接的地址。机器身份仍绑定中心观察到的出口 IP。私有 CA 可用 `--ca-file /path/to/ca.pem`。以下示例把新机登记为 `east`。
+
+   ```sh
+   sing-box sub join https://sub.example.net --name east --address east.example.net --enable
+   ```
+
+3. **在中心查看结果。** `status` 显示来源、最近联系时间和是否已确认授权，`nodes` 列出各机的节点及标签。以后增加第 4 台时，重复签发和加入即可。已经发出去的个人订阅会在该机确认后包含新节点。
+
+   ```sh
+   sing-box sub status
+   sing-box sub nodes
+   ```
+
+从节点默认每 15 秒联系中心一次，可在 `join` 时通过 `--interval` 调整。在节点上执行 `sing-box sub agent-once` 可立即领取一次任务。
+
+## 公网如何验证这台机器
+
+每次注册、领取任务或提交回执前，中心发一个有效期 60 秒的一次性随机挑战，并告诉从节点本次连接的来源 IP。从节点用本机私钥对挑战、来源名、IP、操作和请求内容一起签名。中心核对登记的 IP、公钥和本次请求，成功后才接受。其他机器即便共用同一出口 IP，也需要各自的私钥。抓取的一次上报无法重放。HTTPS 保护传输内容，Ed25519 用于验证发送方身份和请求内容。[Ed25519 签名标准](https://www.rfc-editor.org/rfc/rfc8032)
+
+让从节点使用直接解析到中心 Caddy 的域名。生成的配置用连接对端地址覆盖来源 IP 请求头。若前面再加一层 CDN 或七层代理，中心看到的是代理的 IP，机器认证请使用直连域名。节点出口 IP 真正变更时，先通过云服务商面板等独立渠道核对新地址，再在中心执行 `sing-box sub rebind east 203.0.113.9`。之后该机须从新地址使用原私钥签名，其他人的订阅继续有效。
+
+公网只开放个人订阅下载和机器挑战、注册、领取、回执接口。签发和撤销均在中心本机执行。中心保存机器公钥和令牌摘要。节点的签名私钥不会上传。每台机器只拿到属于自己的节点账号配置。服务限制请求体和并发数；同一来源每分钟累计 12 次无效认证会收到 `429`，机器注册、机器控制和订阅下载分别计数。IPv6 按 `/64` 计数。
+
+## 授权、撤销与迁移
+
+```sh
+sing-box sub grant Alice --days 30
+sing-box sub grant Bob
+sing-box sub status
+sing-box sub revoke Alice
+```
+
+`grant` 签发时显示一次专属链接，可直接导入小火箭和 FlClash。发布机保存令牌摘要。链接遗失或被转发时，撤销这份授权后再签发新链接。`--days` 从签发时起按 24 小时计，省略表示长期。
+
+在小火箭新建 `Subscribe`（订阅）类型的服务器，在 FlClash 的配置页面添加 URL，填入同一个个人链接即可。FancySS 在这个链接后加 `/fancyss?tag=home`，使用方法见[标签与故障切换](fancyss.md)。日后在已登记的服务器增加节点，发布机到点同步，也可运行 `sing-box sub sync` 提前更新。各客户端在下次刷新订阅时取得新节点，可以按各自的设置自动或手动刷新。
+
+发布机即时拒绝已撤销或已到期的链接。主动注册的来源在下一次轮询领取撤销指令，默认约 15 秒，再删除该人的账号、重启 sing-box 并向中心确认。该人即使保留着旧配置也无法再连接这台节点。**授权变化引起服务重启时，该台服务器上其他人的现有连接也会短暂中断，可以用原配置重连。**
+
+如果以前直接把管理员使用的 `vless://`、`trojan://` 或 `anytls://` 链接交给过别人，迁移时需要单独更换那些已分享的原始 UUID 或密码，并让对方改用个人订阅。个人订阅只能撤销它为该接收者签发的凭据。
+
+有来源尚未回执时，管理命令可能返回 `2`。用 `sing-box sub status` 查看待确认的机器。失去与中心联系的机器仍可能接受已缓存的账号，恢复后会主动补领撤销指令。来源暂时离线时，其他有效接收者仍可获取该来源上次确认的节点清单。使用原脚本的 `add`、`change`、`del` 管理节点，更改会在下次清单刷新时反映到订阅。
+
+部分旧的 WS、H2 或 HTTPUpgrade 节点使用原始账号凭据作为公开路径。同步会跳过这些节点并提示来源。在源机运行 `sing-box change <配置文件名> path auto` 设置独立路径，更新原有客户端的路径后再执行 `sing-box sub sync`。新建节点默认生成独立路径。
+
+下线节点前，在发布机执行 `sing-box sub source-remove east`，等该来源成功清除共享账号后再停机。卸载发布机也会先撤销链接并清理所有已登记来源，期间保留重试所需的状态。迁移同一发布机时应保全私有目录 `/etc/sing-box/subscription`，节点侧的 `/etc/sing-box/subscription-node` 保存对应的授权版本，`/etc/sing-box/subscription-agent` 保存本机注册身份。备份按凭据保管。
+
+## 已有 SSH 管理的机器
+
+需要继续使用 SSH 管理的来源可用 `sing-box sub source-add east east.example.net --ssh sb-east`。在中心 root 的 SSH 配置设置 `sb-east`、远端用户 `root` 和专用密钥，将已核对的主机密钥加入 `known_hosts`。在远端 `authorized_keys` 中将中心的公钥限制为 `restrict,command="/usr/local/bin/sing-box sub apply"`。注册模式与 SSH 模式可在不同来源上共用；同一台机器只登记一次。
+
+## 本地验证
+
+在仓库根目录执行 `python3 -B -m unittest discover -s tests -p 'test_*.py'` 可运行注册、回执、离线补撤销、清单同步、标签导出和原有来源的回归测试。也可用真实二进制在回环网络验证 HTTPS 注册和撤销后的连接行为。
+
+```sh
+python3 -B tests/live_subscription.py --sing-box /path/to/sing-box --mihomo /path/to/mihomo --caddy /path/to/caddy
+```
