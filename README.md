@@ -107,7 +107,9 @@ bash <(wget -qO- https://raw.githubusercontent.com/hyhanyue/sing-box/main/instal
 
 # 配置中心与多机订阅
 
-可从现有服务器中选一台作为 HTTPS 配置中心。中心执行 `sing-box sub invite --ip 服务器出口IP` 签发一次性注册码。在新服务器执行 `sing-box sub join https://你的中心域名 --enable`，输入注册码后，从节点服务会主动连接、领取本机配置并上报节点。中心按实际出口 IP 和机器独有的 Ed25519 签名验证每次上报。`sing-box sub status` 可查看已注册的机器，`sing-box sub nodes` 可查看全部节点。
+从现有服务器中选一台作为 HTTPS 配置中心。在中心执行 `sing-box sub token`，得到一个默认 10 分钟有效、仅供一台新机认领的注册 Token。新机执行 `sing-box sub join 主服务器IP`，按提示粘贴 Token，系统会完成注册并启用开机服务。中心用注册时观察到的出口 IP 绑定这台机器。
+
+每台新机独立生成一个 256 位长期 Token 和一对 Ed25519 密钥。注册成功后长期 Token 立即生效，机器重启后自动沿用。每次同步都要提供长期 Token、用本机私钥签名，并从登记的 IP 连接。`sing-box sub status` 可查看已登记的机器，`sing-box sub nodes` 可查看全部节点。
 
 每位接收者拥有专属链接和节点账号。小火箭与 FlClash 可以使用同一个地址。VLESS、AnyTLS 和 Trojan 的节点清单每天按指定时区更新，接收者的 UUID 和密码在授权期间保持稳定。
 
@@ -122,7 +124,7 @@ bash <(wget -qO- https://raw.githubusercontent.com/hyhanyue/sing-box/main/instal
 使用：`sing-box help`
 
 ```
-sing-box script v1.25 (personal fork)
+sing-box script v1.26 (personal fork)
 Usage: sing-box [options]... [args]...
 
 基本:

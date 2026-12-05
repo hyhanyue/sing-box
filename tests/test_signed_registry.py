@@ -1,5 +1,6 @@
 """Exercise the public machine protocol with real Ed25519 keys and isolated center state."""
 
+import base64
 import copy
 import json
 import os
@@ -222,7 +223,8 @@ class SignedRegistryTest(unittest.TestCase):
         # A locally authorized move can put a machine on a private network.
         signed.rebind("east", "10.0.0.17")
         self.assertEqual(hub.snapshot()["sources"]["east"]["address"], "10.0.0.17")
-        self.assertEqual(self.send("register", self.code, self.registration, "10.0.0.17")[0], 200)
+        self.assertEqual(signed.route("challenge", self.code, {"name": "east", "action": "register"}, "10.0.0.17")[0], 403)
+        self.assertEqual(self.send("poll", self.token, {"name": "east"}, "10.0.0.17")[0], 200)
 
     def test_retired_machine_retries_only_its_authenticated_final_ack(self):
         self.enroll()
@@ -281,6 +283,58 @@ class SignedRegistryTest(unittest.TestCase):
             clock.return_value += 86400
             self.assertEqual(signed.route("ack", self.token, pending, IP)[0], 409)
             self.assertEqual(self.job()["request"]["accounts"], [])
+
+    def test_consumed_invite_expires_and_only_the_bound_long_term_identity_can_operate(self):
+        register = {"action": "register", "name": "east"}
+        name = {"name": "east"}
+        verify = identity.verify
+        with patch("time.time", return_value=100) as clock:
+            self.code = signed.invite(1, peer_ip=IP)
+            self.assertNotEqual(self.code, self.token)
+            self.assertEqual(len(base64.urlsafe_b64decode(self.token + "=")), 32)
+            self.enroll()
+            self.assertEqual(hub.snapshot()["sources"]["east"]["enrollment_expires"], 160)
+            clock.return_value = 159
+            self.enroll()  # The first receipt was lost; all enrollment conditions still match.
+            self.assertEqual(signed.route("challenge", self.code, dict(register, name="west"), IP)[0], 403)
+            self.assertEqual(signed.route("challenge", self.code, register, NEW_IP)[0], 403)
+            for action in ("poll", "ack"):
+                self.assertEqual(signed.route("challenge", self.code, dict(name, action=action), IP)[0], 403)
+            pending = self.prepare("register", self.code, self.registration)
+            other_pending = self.prepare("register", self.code, self.registration)
+
+            def expire_after_verification(*args):
+                result = verify(*args)
+                clock.return_value = 160
+                return result
+
+            with patch.object(identity, "verify", side_effect=expire_after_verification):
+                self.assertEqual(signed.route("register", self.code, pending, IP)[0], 403)
+            self.assertEqual(signed.route("register", self.code, other_pending, IP)[0], 403)
+            self.assertEqual(signed.route("challenge", self.code, register, IP)[0], 403)
+            clock.return_value += 86400
+            job = self.job()
+            ack = {"name": "east", "id": job["id"], "receipt": receipt(job)}
+            for action, body in (("poll", name), ("ack", ack)):
+                self.assertEqual(signed.route("challenge", self.token, dict(name, action=action), NEW_IP)[0], 403)
+                self.assertEqual(signed.route(action, self.token, body, IP)[0], 403)
+                self.assertEqual(self.send(action, self.token, body, key=self.other)[0], 403)
+            self.assertEqual(self.send("ack", self.token, ack), (200, {"accepted": True}))
+            self.assertIsNone(self.job())
+
+    def test_v125_record_without_original_deadline_recovers_using_long_term_identity(self):
+        self.enroll()
+        with hub.edit() as state:
+            del state["sources"]["east"]["enrollment_expires"]
+        stored = hub.snapshot()["sources"]["east"]
+        self.assertEqual(signed.route("challenge", self.code, {"name": "east", "action": "register"}, IP)[0], 403)
+        job = self.job()
+        ack = {"name": "east", "id": job["id"], "receipt": receipt(job)}
+        self.assertEqual(self.send("ack", self.token, ack), (200, {"accepted": True}))
+        self.assertIsNone(self.job())
+        current = hub.snapshot()["sources"]["east"]
+        for field in ("public_key", "peer_ip", "agent_key_hash"):
+            self.assertEqual(current[field], stored[field])
 
     def test_draining_discards_an_inflight_invite_and_still_accepts_signed_retirement(self):
         self.enroll()

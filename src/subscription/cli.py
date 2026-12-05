@@ -7,7 +7,6 @@ import json
 import os
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import time
@@ -171,6 +170,10 @@ def parser():
     init.add_argument("domain")
     init.add_argument("--port", default=18765, type=int, help="本机回环 HTTP 端口")
     init.add_argument("--https-port", default=443, type=int, help="公网 HTTPS 端口")
+    token = commands.add_parser("token", help="签发供新机凭主 IP 加入的短时 Token")
+    token.add_argument("--minutes", type=int, default=10, help="首次注册有效分钟数，默认 10，范围 1 到 60")
+    token.add_argument("--ip", help="可选，只允许指定的从机出口 IP 认领")
+    token.add_argument("--ca-file", help="使用私有 CA 时随 Token 附带该 CA 公共证书")
     invite = commands.add_parser("invite", help="为新接入的节点签发一次性注册码")
     invite.add_argument("--minutes", type=int, default=30, help="注册码有效分钟数，默认 30")
     invite.add_argument("--ip", help="只有从该 IP 连接的机器可以认领此注册码")
@@ -179,12 +182,13 @@ def parser():
     rebind.add_argument("name")
     rebind.add_argument("ip")
     join = commands.add_parser("join", help="在新机上通过 HTTPS 主动加入配置中心")
-    join.add_argument("center", help="配置中心的 HTTPS 地址")
-    join.add_argument("--name", default=socket.gethostname().split(".")[0], help="来源名，默认本机短主机名")
+    join.add_argument("center", help="主服务器 IP 或配置中心的 HTTPS 地址")
+    join.add_argument("--name", help="自定义来源名。用主 IP 加入时默认自动命名")
     join.add_argument("--address", help="客户端连接节点使用的地址，默认由中心读取注册连接的公网 IP")
     join.add_argument("--ca-file", help="私有中心的 PEM 根证书，默认使用系统信任库")
     join.add_argument("--interval", type=int, default=15, help="轮询秒数，默认 15")
-    join.add_argument("--enable", action="store_true", help="注册成功后安装并启动 systemd/OpenRC 常驻服务")
+    join.add_argument("--enable", action=argparse.BooleanOptionalAction, default=None,
+                      help="注册后启动并启用常驻服务。填写主 IP 时默认启用")
     commands.add_parser("agent-run", help="运行从节点的主动连接服务")
     commands.add_parser("agent-once", help="从本机主动领取任务、应用并回执一次")
     source = commands.add_parser("source-add", help="登记本机或远端节点服务器")
@@ -238,6 +242,10 @@ def main():
     if args.cmd == "init":
         hub.initialize(args.domain, args.port, args.https_port)
         return 0
+    if args.cmd == "token":
+        import enrollment
+        print(enrollment.issue(args.minutes, args.ip, args.ca_file))
+        return 0
     if args.cmd in ("invite", "invite-clear", "rebind"):
         import signed_registry
         if args.cmd == "invite":
@@ -251,9 +259,11 @@ def main():
     if args.cmd in ("join", "agent-once", "agent-run"):
         import agent
         if args.cmd == "join":
-            invitation = (getpass.getpass("一次性注册码：") if sys.stdin.isatty() else sys.stdin.readline()).strip()
+            from enrollment import MAX_CODE
+            invitation = (getpass.getpass("一次性注册 Token：") if sys.stdin.isatty()
+                          else sys.stdin.readline(MAX_CODE + 2)).strip()
             agent.join(args.center, args.name, args.address, invitation, args.ca_file, args.interval)
-            if args.enable:
+            if args.enable or (args.enable is None and "://" not in args.center):
                 enable_agent_service()
             print("本机已注册到配置中心。")
             return 0

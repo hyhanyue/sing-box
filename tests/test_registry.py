@@ -63,8 +63,10 @@ class RegistryTest(unittest.TestCase):
             invite, initial = self.join("east")
             expiring = registry.invite(1)
             first_revision = hub.snapshot()["revision"]
-        with patch("time.time", return_value=5000):
+        with patch("time.time", return_value=120):
             self.assertEqual(registry.route("register", invite, initial)[0], 200)
+        with patch("time.time", return_value=5000):
+            self.assertEqual(registry.route("register", invite, initial)[0], 403)
             self.assertEqual(hub.snapshot()["revision"], first_revision)
             self.assertEqual(registry.route("register", invite, dict(initial, address="elsewhere.test"))[0], 403)
             self.assertEqual(registry.route("register", invite, dict(initial, key_hash="1" * 64))[0], 403)

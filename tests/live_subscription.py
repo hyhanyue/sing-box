@@ -147,6 +147,7 @@ def held_connection(socks, api, name, target):
 @contextlib.contextmanager
 def registration_center(root, caddy, cert, key):
     import agent
+    import enrollment
     home = root / "center"
     home.mkdir()
     env = dict(os.environ, SING_BOX_HOME=str(home), XDG_CONFIG_HOME=str(home), XDG_DATA_HOME=str(home))
@@ -184,13 +185,14 @@ def registration_center(root, caddy, cert, key):
                                     https_port, home, log, env))
         alice, bob = [manage("grant", name).rsplit("/", 1)[1] for name in ("Alice", "Bob")]
         assert status_code(base + "/s/" + alice) == 503
-        invite = manage("invite", "--ip", "127.0.0.1")
+        join_token = manage("token", "--ca-file", str(cert))
+        invite = enrollment.unpack(join_token)[0]
         spoofed = urllib.request.Request(base + "/agent/v1/challenge", method="POST", data=b'{"name":"test","action":"register"}',
             headers={"Authorization": "Bearer " + invite, "X-Sing-Box-Peer": "8.8.8.8", "Content-Type": "application/json"})
         with client.open(spoofed, timeout=3) as verified:
             assert json.load(verified)["peer_ip"] == "127.0.0.1"
-        enrolled = subprocess.run(sub + ["join", base, "--name", "test", "--address", "127.0.0.1", "--ca-file", str(cert)],
-                                  input=invite + "\n", text=True, capture_output=True, timeout=8)
+        enrolled = subprocess.run(sub + ["join", "127.0.0.1", "--name", "test", "--address", "127.0.0.1", "--no-enable"],
+                                  input=join_token + "\n", text=True, capture_output=True, timeout=8)
         assert enrolled.returncode == 0 and invite not in enrolled.stdout + enrolled.stderr
         machine_key = json.loads((Path(os.environ["SING_BOX_HOME"]) / "subscription-agent/state.json").read_text())["key"]
         agent.once()
@@ -224,7 +226,7 @@ def registration_center(root, caddy, cert, key):
         else:
             raise AssertionError("无效订阅反复请求未触发限流")
         assert agent.once() == "idle", "订阅失败额度影响了已认证的节点轮询"
-        assert not any(value in log.read_text() for value in (invite, machine_key, alice, bob))
+        assert not any(value in log.read_text() for value in (join_token, invite, machine_key, alice, bob))
 
 
 def run(sing, mihomo, root, caddy=None):

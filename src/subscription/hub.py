@@ -73,7 +73,7 @@ def initialize(domain, port, https_port=443):
 
 
 def check_source_name(name):
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):
         raise ValueError("来源名可使用字母、数字、短横线和下划线")
 
 

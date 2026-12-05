@@ -6,45 +6,28 @@ import json
 import os
 import re
 import secrets
+import socket
 import ssl
 import stat
 import subprocess
 import sys
 import time
 from contextlib import contextmanager
-from pathlib import Path
 from urllib.parse import urlsplit
 
+import enrollment
 import identity
 import node
-from hub import hostname
+from enrollment import https_origin as _origin
+from hub import check_source_name, hostname
 from storage import core_dir, lock, read_json, write_json
 
 
 DEFAULT_INTERVAL = 15
 MAX_RESPONSE = 2 * 1024 * 1024
 KEY_FILE = "identity.pem"
-INVITE = re.compile(r"[A-Za-z0-9_-]{16,160}")
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 IDENTITY_ERROR = "本机注册身份无法核验，请联系管理员核对注册状态和原有私钥"
-
-
-def _origin(center):
-    if not isinstance(center, str) or any(c.isspace() or not c.isprintable() for c in center):
-        raise ValueError("请输入配置中心的 HTTPS 地址")
-    try:
-        target = urlsplit(center)
-        if (target.scheme != "https" or target.path not in ("", "/") or "?" in center or "#" in center
-                or not re.fullmatch(r"(?:\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(?::[0-9]{1,5})?", target.netloc)):
-            raise ValueError()
-        host = hostname(target.hostname)
-        port = target.port
-        if port == 0:
-            raise ValueError()
-    except (TypeError, ValueError):
-        raise ValueError("请输入仅含主机和可选端口的 HTTPS 地址") from None
-    authority = "[" + host + "]" if ":" in host else host
-    return "https://" + authority + (":" + str(port) if port and port != 443 else "")
 
 
 def _check_private(path, directory=False):
@@ -91,10 +74,26 @@ def _unique_object(pairs):
     return obj
 
 
+class _DirectHTTPSConnection(http.client.HTTPSConnection):
+    """Connect to the entered IP while verifying and requesting the center's TLS name."""
+
+    def __init__(self, host, port, ip, context):
+        super().__init__(host, port, timeout=20, context=context)
+        self.dial_ip = identity.normalize_ip(ip)
+        self.tls_context = context
+
+    def connect(self):
+        with socket.create_connection((self.dial_ip, self.port), self.timeout) as tcp:
+            self.sock = self.tls_context.wrap_socket(tcp, server_hostname=self.host)
+
+
 def _post(state, action, bearer, payload):
     center = urlsplit(_origin(state["center"]))
     context = ssl.create_default_context(cadata=state.get("ca_pem"))
-    connection = http.client.HTTPSConnection(center.hostname, center.port or 443, timeout=20, context=context)
+    if state.get("connect_ip"):
+        connection = _DirectHTTPSConnection(center.hostname, center.port or 443, state["connect_ip"], context)
+    else:
+        connection = http.client.HTTPSConnection(center.hostname, center.port or 443, timeout=20, context=context)
     try:
         # HTTPSConnection only talks to this origin and never follows redirects.
         connection.request("POST", "/agent/v1/" + action, body=json.dumps(payload).encode(),
@@ -129,7 +128,7 @@ def _load_identity(path, state):
     key = state.get("key")
     if not isinstance(key, str) or not TOKEN.fullmatch(key):
         raise ValueError(IDENTITY_ERROR)
-    if "invite" in state and (not isinstance(state["invite"], str) or not INVITE.fullmatch(state["invite"])):
+    if "invite" in state and (not isinstance(state["invite"], str) or not enrollment.RAW_INVITE.fullmatch(state["invite"])):
         raise ValueError(IDENTITY_ERROR)
     key_path = path.with_name(KEY_FILE)
     if "creating_key" in state:
@@ -184,24 +183,28 @@ def _register(path, state, *, retry):
 
 
 def join(center, name, address, invite, ca_file=None, interval=DEFAULT_INTERVAL):
-    center = _origin(center)
-    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):
-        raise ValueError("来源名可使用字母、数字、短横线和下划线")
+    invite, expected, ca_pem = enrollment.unpack(invite)
+    center, connect_ip = enrollment.target(center, expected)
+    if ca_file is not None:
+        local_ca = enrollment.read_ca(ca_file)
+        if ca_pem is not None and ca_pem != local_ca:
+            raise ValueError("本机选择的 CA 与注册 Token 中的 CA 不一致")
+        ca_pem = local_ca
+    short_host = socket.gethostname().split(".", 1)[0]
+    if name is None and connect_ip is None:
+        name = short_host
+    if name is not None:
+        check_source_name(name)
     address = hostname(address) if address else ""
     if type(interval) is not int or interval < 1 or interval > 86400:
         raise ValueError("请使用 1 到 86400 秒的轮询间隔")
-    if not isinstance(invite, str) or not INVITE.fullmatch(invite):
-        raise ValueError("请输入配置中心签发的一次性注册码")
-    ca_pem = None
-    if ca_file is not None:
-        try:
-            ca_pem = Path(ca_file).read_text(encoding="ascii")
-            if "PRIVATE KEY-----" in ca_pem:
-                raise ValueError()
-            ssl.create_default_context(cadata=ca_pem)
-        except (ValueError, OSError, UnicodeError):
-            raise ValueError("CA 文件须为有效的 PEM 格式公有证书") from None
     with _locked_state() as (path, state):
+        if name is None:
+            if state is not None and not state.get("retired"):
+                name = state["name"]
+            else:
+                prefix = re.sub(r"[^A-Za-z0-9_-]", "-", short_host).strip("-_")[:50] or "node"
+                name = prefix + "-" + secrets.token_hex(6)
         key_path = path.with_name(KEY_FILE)
         previous_public = None
         if state is None or state.get("retired"):
@@ -218,6 +221,9 @@ def join(center, name, address, invite, ca_file=None, interval=DEFAULT_INTERVAL)
                     raise ValueError("本机已有生效的注册，请先在原配置中心移除来源并等待退役")
                 previous_public = state["public_key"]
                 state = None
+            elif ("invite" not in state and ca_file is None and expected is not None
+                  and ca_pem != state.get("ca_pem")):
+                raise ValueError("本机已登记其他中心证书，更新信任根请显式提供 --ca-file")
         fresh = state is None
         if fresh:
             state = {"center": center, "name": name, "address": address,
@@ -229,6 +235,12 @@ def join(center, name, address, invite, ca_file=None, interval=DEFAULT_INTERVAL)
                 state["public_key"] = previous_public
         if ca_pem is not None:
             state["ca_pem"] = ca_pem
+        elif expected is not None:
+            state.pop("ca_pem", None)
+        if connect_ip is not None:
+            state["connect_ip"] = connect_ip
+        else:
+            state.pop("connect_ip", None)
         state["interval"] = interval
         if "invite" in state:
             state["invite"] = invite

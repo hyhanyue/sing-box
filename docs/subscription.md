@@ -2,20 +2,20 @@
 
 现有三台服务器可选一台兼任配置中心，另外两台运行从节点服务。中心负责签发个人订阅、保存节点清单及每个人的授权。从节点主动通过 HTTPS 注册，领取属于本机的账号变更，应用后上报节点清单和执行结果。中心只需要一个可访问的 HTTPS 地址。新增服务器可以直接加入，中心无需持有各节点的 SSH 私钥。
 
-各机准备本分支的脚本、Python 3.9+、OpenSSL 3+ 和系统 CA 证书。中心准备系统时区数据（`tzdata`）、指向自己的订阅域名以及提供 TLS 的 Caddy。从节点出站能访问该域名，各节点原有的代理端口要能被客户端访问。以下管理命令使用 root 执行。
+各机准备本分支的脚本、Python 3.9+、OpenSSL 3+ 和系统 CA 证书。中心准备系统时区数据（`tzdata`）、指向自己的订阅域名以及提供 TLS 的 Caddy。从节点出站能直连中心的 HTTPS 端口，各节点原有的代理端口要能被客户端访问。以下管理命令使用 root 执行。
 
 ## 安装本次交付的脚本
 
-已有本 fork 标准安装的机器，可以把交付的 `sing-box-1.25.tar.gz` 复制到服务器，再从存放压缩包的目录更新脚本。以下命令只解包脚本与服务模板。
+已有本 fork 标准安装的机器，可以把交付的 `sing-box-1.26.tar.gz` 复制到服务器，再从存放压缩包的目录更新脚本。以下命令只解包脚本与服务模板。
 
 ```sh
-tar -xzf sing-box-1.25.tar.gz -C /etc/sing-box/sh --strip-components=1 \
-  sing-box-1.25/install.sh sing-box-1.25/sing-box.sh sing-box-1.25/src sing-box-1.25/deploy/subscription
+tar -xzf sing-box-1.26.tar.gz -C /etc/sing-box/sh --strip-components=1 \
+  sing-box-1.26/install.sh sing-box-1.26/sing-box.sh sing-box-1.26/src sing-box-1.26/deploy/subscription
 chmod 0755 /etc/sing-box/sh/sing-box.sh
 sing-box sub --help
 ```
 
-新机器可以完整解包，在 `sing-box-1.25` 目录中执行 `bash install.sh --local-install`。完成基础安装后，通过 `sing-box add` 添加节点。
+新机器可以完整解包，在 `sing-box-1.26` 目录中执行 `bash install.sh --local-install`。完成基础安装后，通过 `sing-box add` 添加节点。升级已经运行的中心后，重启 `sing-box-subscription` 服务以加载新代码。升级运行中的从机后，重启 `sing-box-subscription-agent` 服务，它会自动沿用原有机器凭据。
 
 `sing-box update sh` 按 GitHub 默认分支上的版本下载对应标签。若本机脚本版本更新，自动检查会保留本机版本。使用本地交付包期间，也可继续用同一来源的脚本包更新。
 
@@ -73,23 +73,21 @@ systemctl restart caddy
 
 ## 把一台新服务器挂到中心
 
-1. **在中心签发一次性注册码。** 知道服务器的出口 IP 时，用 `--ip` 将注册码限定给该地址，将下面的示例 IP 换成实际值。每台新机领取一个，默认 30 分钟内有效，使用 `--minutes` 可调整。注册码只在签发时显示。省略 `--ip` 时，中心会绑定首个成功认领者的连接 IP，因此要把码单独交给这台机器的管理员。发错注册码时用 `sing-box sub invite-clear` 作废所有尚未使用的注册码。
+1. **在中心签发一个短时 Token。** 每台新机领取一个，默认 10 分钟有效，可以用 `--minutes` 设置为 1 到 60 分钟。在自己的 SSH 终端之间传递完整 Token。首次认领的人可以登记一台机器，因此请把它当作临时密码保管。发错时执行 `sing-box sub invite-clear` 可作废所有待认领的 Token。若希望只允许特定出口认领，可以另加 `--ip 从机出口IP`。
 
    ```sh
-   sing-box sub invite --ip 203.0.113.8
+   sing-box sub token
    ```
 
-2. **在新机主动加入。** 安装本包后执行下列命令，按提示粘贴注册码。从节点验证中心的 TLS 证书，在本机生成 Ed25519 密钥并向中心登记公钥。`--enable` 安装并启动 systemd 或 OpenRC 的常驻服务，开机自动上线。
+2. **在新机填主 IP 并粘贴 Token。** 把下面的示例 IP 换成主服务器的实际 IPv4 或 IPv6。按提示粘贴，不回显。新机会直连该 IP，用 Token 携带的中心域名和端口验证 TLS，然后启动 systemd 或 OpenRC 服务并设为开机自动运行。
 
    ```sh
-   sing-box sub join https://sub.example.net --enable
+   sing-box sub join 203.0.113.10
    ```
 
-   默认用本机短主机名作为来源名，中心从 Caddy 的注册连接读取公网 IP。多台 VPS 主机名相同时，分别用 `--name` 指定名称。节点经 NAT 出站或需要公开域名时，用 `--address` 指定订阅客户端实际可连接的地址。机器身份仍绑定中心观察到的出口 IP。私有 CA 可用 `--ca-file /path/to/ca.pem`。以下示例把新机登记为 `east`。
+   新机自动以主机名加随机后缀命名，同名 VPS 可以分别加入。`--name east` 可指定易识别的名称。中心用连接上观察到的公网 IP 作为节点地址。若客户端应连接另一个域名或 NAT 入站地址，可加 `--address east.example.net`。需要自行管理后台进程时，加 `--no-enable`。
 
-   ```sh
-   sing-box sub join https://sub.example.net --name east --address east.example.net --enable
-   ```
+   若中心用私有 CA 签发证书，在**主服务器**执行 `sing-box sub token --ca-file /path/to/root-ca.pem`，新机仍只需主 IP 和完整 Token。使用原版裸注册码的机器仍可执行 `sing-box sub invite` 与 `sing-box sub join https://sub.example.net --enable`，原命令的默认有效期为 30 分钟。
 
 3. **在中心查看结果。** `status` 显示来源、最近联系时间和是否已确认授权，`nodes` 列出各机的节点及标签。以后增加第 4 台时，重复签发和加入即可。已经发出去的个人订阅会在该机确认后包含新节点。
 
@@ -100,11 +98,17 @@ systemctl restart caddy
 
 从节点默认每 15 秒联系中心一次，可在 `join` 时通过 `--interval` 调整。在节点上执行 `sing-box sub agent-once` 可立即领取一次任务。
 
+## 短 Token 如何换成长期凭据
+
+新机首次加入时，用操作系统的安全随机源分别生成一个 256 位机器 Token 和一对 Ed25519 密钥。注册请求向中心提交机器 Token 的 SHA-256 摘要和公钥。中心接受注册时，长期凭据立即生效，短 Token 已被该机认领。节点收到确认后会从本机状态中移除短 Token。
+
+长期 Token 和签名私钥保存在节点的 `/etc/sing-box/subscription-agent/`，目录权限为 `0700`，文件为 `0600`。重启、断线重连和每天的清单同步都会复用这份身份，无需重新领码。中心完成该机的退役后，原凭据失去节点访问权限。服务器重装且丢失这份身份时，需要从中心签发新的短 Token 重新加入。
+
 ## 公网如何验证这台机器
 
 每次注册、领取任务或提交回执前，中心发一个有效期 60 秒的一次性随机挑战，并告诉从节点本次连接的来源 IP。从节点用本机私钥对挑战、来源名、IP、操作和请求内容一起签名。中心核对登记的 IP、公钥和本次请求，成功后才接受。其他机器即便共用同一出口 IP，也需要各自的私钥。抓取的一次上报无法重放。HTTPS 保护传输内容，Ed25519 用于验证发送方身份和请求内容。[Ed25519 签名标准](https://www.rfc-editor.org/rfc/rfc8032)
 
-让从节点使用直接解析到中心 Caddy 的域名。生成的配置用连接对端地址覆盖来源 IP 请求头。若前面再加一层 CDN 或七层代理，中心看到的是代理的 IP，机器认证请使用直连域名。节点出口 IP 真正变更时，先通过云服务商面板等独立渠道核对新地址，再在中心执行 `sing-box sub rebind east 203.0.113.9`。之后该机须从新地址使用原私钥签名，其他人的订阅继续有效。
+用主 IP 加入时，连接会直达中心 Caddy，TLS 仍核对中心配置的域名或 IP。生成的 Caddy 配置使用实际对端地址覆盖来源 IP 请求头。若订阅域名前面有 CDN，新机可填写中心源站 IP，中心便能看见从机的出口 IP。出口 IP 变更时，先通过云服务商面板等独立渠道核对新地址，再在中心执行 `sing-box sub rebind east 203.0.113.9`。之后该机须从新地址使用原私钥签名。
 
 公网只开放个人订阅下载和机器挑战、注册、领取、回执接口。签发和撤销均在中心本机执行。中心保存机器公钥和令牌摘要。节点的签名私钥不会上传。每台机器只拿到属于自己的节点账号配置。服务限制请求体和并发数；同一来源每分钟累计 12 次无效认证会收到 `429`，机器注册、机器控制和订阅下载分别计数。IPv6 按 `/64` 计数。
 

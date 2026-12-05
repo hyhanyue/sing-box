@@ -61,8 +61,16 @@ def cancel_invites():
         return sum(1 for invitation in invitations.values() if invite_expiry(invitation) > now)
 
 
-def enrollment_matches(source, proof, verifier, address, *, public_key=None, peer_ip=None, address_auto=False):
-    return (source.get("enrollment_hash") == proof and source.get("agent_key_hash") == verifier
+def enrollment_retry_allowed(source, proof, now):
+    # A v1.25 enrollment has no recorded deadline. Its existing machine identity
+    # still works, but a short-lived invitation cannot be used as proof again.
+    expiry = source.get("enrollment_expires")
+    return (source.get("enrollment_hash") == proof and type(expiry) in (int, float) and now < expiry
+            and not source.get("retiring") and source.get("binding_version", 0) == 0)
+
+
+def enrollment_matches(source, proof, verifier, address, now, *, public_key=None, peer_ip=None, address_auto=False):
+    return (enrollment_retry_allowed(source, proof, now) and source.get("agent_key_hash") == verifier
             and source.get("address") == address and source.get("public_key") == public_key
             and source.get("peer_ip") == peer_ip and source.get("address_auto", False) == address_auto)
 
@@ -83,7 +91,7 @@ def register(state, proof, body, now, *, peer_ip=None):
     sources = state["sources"]
     existing = sources.get(name)
     public_key = body.get("public_key") if peer_ip is not None else None
-    if existing and enrollment_matches(existing, proof, verifier, address, public_key=public_key,
+    if existing and enrollment_matches(existing, proof, verifier, address, now, public_key=public_key,
                                        peer_ip=peer_ip, address_auto=address_auto):
         return 200, {"registered": True}
     if address_auto and not ipaddress.ip_address(peer_ip).is_global:
@@ -100,6 +108,7 @@ def register(state, proof, body, now, *, peer_ip=None):
         return 409, {"error": "registration-conflict"}
     entry = hub.new_source(address)
     entry.update(mode="agent", agent_key_hash=verifier, enrollment_hash=proof,
+                 enrollment_expires=invite_expiry(invites[proof]),
                  credential_scope="agent/" + secrets.token_hex(16), last_seen=int(now))
     if peer_ip is not None:
         entry.update(public_key=public_key, peer_ip=peer_ip, address_auto=address_auto)
@@ -330,7 +339,7 @@ def route(action, bearer, payload):
                 address = hub.hostname(payload["address"]) if isinstance(payload["address"], str) else None
             except ValueError:
                 address = None
-            if enrollment_matches(candidate, proof, payload["key_hash"], address):
+            if enrollment_matches(candidate, proof, payload["key_hash"], address, time.time()):
                 return 200, {"registered": True}
             return 403, {"error": "invalid-invite"}
     else:

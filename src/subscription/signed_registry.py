@@ -64,7 +64,7 @@ def _authorized(state, action, name, token_hash, peer_ip, now):
             if not state.get("draining") and registry.valid_invite(state, token_hash, now, peer_ip):
                 return {}
             return None
-        if record.get("enrollment_hash") != token_hash:
+        if not registry.enrollment_retry_allowed(record, token_hash, now):
             return None
     else:
         record = registry.machine_identity(state, token_hash, name)
