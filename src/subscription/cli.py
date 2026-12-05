@@ -169,7 +169,8 @@ def parser():
     init = commands.add_parser("init", help="初始化订阅发布主机")
     init.add_argument("domain")
     init.add_argument("--port", default=18765, type=int, help="本机回环 HTTP 端口")
-    init.add_argument("--https-port", default=443, type=int, help="公网 HTTPS 端口")
+    init.add_argument("--https-port", default=hub.DEFAULT_PUBLIC_HTTPS_PORT, type=int,
+                      help="公网 HTTPS 端口，默认 %(default)s")
     token = commands.add_parser("token", help="签发供新机凭主 IP 加入的短时 Token")
     token.add_argument("--minutes", type=int, default=10, help="首次注册有效分钟数，默认 10，范围 1 到 60")
     token.add_argument("--ip", help="可选，只允许指定的从机出口 IP 认领")
@@ -295,6 +296,7 @@ def main():
         return 0
     elif args.cmd == "status":
         state = hub.snapshot()
+        print("配置中心公网地址", "https://" + state["domain"])
         schedule = state["schedule"]
         print("每日同步", f"{schedule['time']} ({schedule['zone']})" if schedule else "尚未设置")
         for name, share in state["shares"].items():

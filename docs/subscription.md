@@ -6,16 +6,16 @@
 
 ## 安装本次交付的脚本
 
-已有本 fork 标准安装的机器，可以把交付的 `sing-box-1.26.tar.gz` 复制到服务器，再从存放压缩包的目录更新脚本。以下命令只解包脚本与服务模板。
+已有本 fork 标准安装的机器，可以把交付的 `sing-box-1.27.tar.gz` 复制到服务器，再从存放压缩包的目录更新脚本。以下命令只解包脚本与服务模板。
 
 ```sh
-tar -xzf sing-box-1.26.tar.gz -C /etc/sing-box/sh --strip-components=1 \
-  sing-box-1.26/install.sh sing-box-1.26/sing-box.sh sing-box-1.26/src sing-box-1.26/deploy/subscription
+tar -xzf sing-box-1.27.tar.gz -C /etc/sing-box/sh --strip-components=1 \
+  sing-box-1.27/install.sh sing-box-1.27/sing-box.sh sing-box-1.27/src sing-box-1.27/deploy/subscription
 chmod 0755 /etc/sing-box/sh/sing-box.sh
 sing-box sub --help
 ```
 
-新机器可以完整解包，在 `sing-box-1.26` 目录中执行 `bash install.sh --local-install`。完成基础安装后，通过 `sing-box add` 添加节点。升级已经运行的中心后，重启 `sing-box-subscription` 服务以加载新代码。升级运行中的从机后，重启 `sing-box-subscription-agent` 服务，它会自动沿用原有机器凭据。
+新机器可以完整解包，在 `sing-box-1.27` 目录中执行 `bash install.sh --local-install`。完成基础安装后，通过 `sing-box add` 添加节点。升级已经运行的中心后，重启 `sing-box-subscription` 服务以加载新代码。升级运行中的从机后，重启 `sing-box-subscription-agent` 服务，它会自动沿用原有机器凭据。
 
 `sing-box update sh` 按 GitHub 默认分支上的版本下载对应标签。若本机脚本版本更新，自动检查会保留本机版本。使用本地交付包期间，也可继续用同一来源的脚本包更新。
 
@@ -58,7 +58,9 @@ done
 
 OpenRC 用 `supervise-daemon` 守护发布进程和轮询进程。失败来源写入 `/var/log/sing-box/subscription.log`。systemd 下用 `journalctl -u sing-box-subscription-tick.service` 查看。
 
-本仓库生成的 Caddyfile 包含 `import /etc/caddy/sites/*.conf`。若使用自定义 Caddyfile，请加上此导入。选择独立的订阅域名，将外部 HTTPS 指向此 Caddy 站点。默认使用 443。若原有节点独占了 443，可在首次初始化时使用 `sing-box sub init sub.example.net --https-port 8443`，开放该端口并为订阅域名配置可验证的 TLS 证书。生成的订阅链接会带 `:8443`。
+新建中心默认对外使用 **TCP 58473**。在主服务器的防火墙和云安全组中放行入站 TCP 58473。从节点向这个端口发起 HTTPS 连接，个人订阅链接也会带 `:58473`。可以在首次初始化时用 `--https-port` 指定其他端口。已初始化的中心沿用其保存的地址，可用 `sing-box sub status` 查看。
+
+本仓库生成的 Caddyfile 包含 `import /etc/caddy/sites/*.conf`。若使用自定义 Caddyfile，请加上此导入。只开放高端口时，请用已有的可信证书，或通过 DNS 验证签发并续期。在下面的命令生成站点文件后，使用已有证书时，在站点块内添加 `tls /实际路径/fullchain.pem /实际路径/privkey.pem` 再验证配置。[Caddy 证书验证方式](https://caddyserver.com/docs/automatic-https#acme-challenges)
 
 ```sh
 mkdir -p /etc/caddy/sites
@@ -87,7 +89,7 @@ systemctl restart caddy
 
    新机自动以主机名加随机后缀命名，同名 VPS 可以分别加入。`--name east` 可指定易识别的名称。中心用连接上观察到的公网 IP 作为节点地址。若客户端应连接另一个域名或 NAT 入站地址，可加 `--address east.example.net`。需要自行管理后台进程时，加 `--no-enable`。
 
-   若中心用私有 CA 签发证书，在**主服务器**执行 `sing-box sub token --ca-file /path/to/root-ca.pem`，新机仍只需主 IP 和完整 Token。使用原版裸注册码的机器仍可执行 `sing-box sub invite` 与 `sing-box sub join https://sub.example.net --enable`，原命令的默认有效期为 30 分钟。
+   若中心用私有 CA 签发证书，在**主服务器**执行 `sing-box sub token --ca-file /path/to/root-ca.pem`，新机仍只需主 IP 和完整 Token。旧格式裸注册码可通过 `sing-box sub invite` 签发，默认 30 分钟有效。用裸注册码时手动填写中心的完整地址，例如 `sing-box sub join https://sub.example.net:58473 --enable`。
 
 3. **在中心查看结果。** `status` 显示来源、最近联系时间和是否已确认授权，`nodes` 列出各机的节点及标签。以后增加第 4 台时，重复签发和加入即可。已经发出去的个人订阅会在该机确认后包含新节点。
 

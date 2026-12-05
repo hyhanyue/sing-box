@@ -12,6 +12,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/subscription"))
 import cli
+import enrollment
 import hub
 
 
@@ -99,17 +100,31 @@ class ProfilesTest(unittest.TestCase):
         self.assertIn(b'"REJECT"', content)
         self.assertNotIn(b'DIRECT', content)
 
-    def test_installed_entrypoint_supports_a_separate_public_tls_port(self):
+    def test_public_https_port_is_shared_by_caddy_enrollment_and_subscriptions(self):
         launcher = Path(__file__).resolve().parents[1] / "sing-box.sh"
-        with tempfile.TemporaryDirectory() as directory:
-            env = dict(os.environ, SING_BOX_HOME=directory)
-            cmd = ["bash", str(launcher), "sub"]
-            subprocess.run(cmd + ["init", "sub.example.test", "--https-port", "8443"], env=env, check=True)
-            site = subprocess.check_output(cmd + ["caddy"], env=env, text=True)
-            url = subprocess.check_output(cmd + ["grant", "Friend"], env=env, text=True).strip()
-            self.assertIn("sub.example.test:8443 {", site)
-            self.assertIn("reverse_proxy 127.0.0.1:18765", site)
-            self.assertEqual(urlsplit(url).netloc, "sub.example.test:8443")
+        cmd = ["bash", str(launcher), "sub"]
+        for options, authority in (([], "sub.example.test:58473"),
+                                   (["--https-port", "62351"], "sub.example.test:62351"),
+                                   (["--https-port", "443"], "sub.example.test")):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as directory:
+                env = dict(os.environ, SING_BOX_HOME=directory)
+                subprocess.run(cmd + ["init", "sub.example.test", *options], env=env, check=True)
+                site = subprocess.check_output(cmd + ["caddy"], env=env, text=True)
+                url = subprocess.check_output(cmd + ["grant", "Friend"], env=env, text=True).strip()
+                token = subprocess.check_output(cmd + ["token"], env=env, text=True).strip()
+                status = subprocess.check_output(cmd + ["status"], env=env, text=True)
+                origin = "https://" + authority
+                self.assertIn(origin + " {", site)
+                self.assertIn("reverse_proxy 127.0.0.1:18765", site)
+                self.assertEqual(urlsplit(url).netloc, authority)
+                self.assertIn(origin, status.splitlines()[0])
+                expected = enrollment.unpack(token)[1]
+                self.assertEqual(enrollment.target("192.0.2.1", expected), (origin, "192.0.2.1"))
+
+    def test_bare_ip_with_legacy_invite_uses_the_high_port_and_honors_explicit_ports(self):
+        self.assertEqual(enrollment.target("192.0.2.1", None), ("https://192.0.2.1:58473", "192.0.2.1"))
+        self.assertEqual(enrollment.target("2001:db8::1", None), ("https://[2001:db8::1]:58473", "2001:db8::1"))
+        self.assertEqual(enrollment.target("192.0.2.1:443", None), ("https://192.0.2.1", "192.0.2.1"))
 
     def test_join_enables_the_packaged_agent_for_each_service_manager(self):
         for systemd in (True, False):

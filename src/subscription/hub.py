@@ -20,6 +20,9 @@ import node
 from storage import core_dir, lock, private_dir, read_json, write_json
 
 
+DEFAULT_PUBLIC_HTTPS_PORT = 58473
+
+
 def state_dir():
     return core_dir() / "subscription"
 
@@ -53,7 +56,7 @@ def hostname(value):
         return value
 
 
-def initialize(domain, port, https_port=443):
+def initialize(domain, port, https_port=DEFAULT_PUBLIC_HTTPS_PORT):
     domain = hostname(domain)
     if ":" in domain:
         domain = "[" + domain + "]"

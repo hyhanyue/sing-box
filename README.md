@@ -107,7 +107,7 @@ bash <(wget -qO- https://raw.githubusercontent.com/hyhanyue/sing-box/main/instal
 
 # 配置中心与多机订阅
 
-从现有服务器中选一台作为 HTTPS 配置中心。在中心执行 `sing-box sub token`，得到一个默认 10 分钟有效、仅供一台新机认领的注册 Token。新机执行 `sing-box sub join 主服务器IP`，按提示粘贴 Token，系统会完成注册并启用开机服务。中心用注册时观察到的出口 IP 绑定这台机器。
+从现有服务器中选一台作为 HTTPS 配置中心。新建中心默认对外使用 **TCP 58473**，从机注册、同步和个人订阅下载共用这个端口。主机的防火墙和云安全组需要放行该端口。在中心执行 `sing-box sub token`，得到一个默认 10 分钟有效、仅供一台新机认领的注册 Token。新机执行 `sing-box sub join 主服务器IP`，粘贴 Token 后会自动读取端口，完成注册并启用开机服务。中心用注册时观察到的出口 IP 绑定这台机器。
 
 每台新机独立生成一个 256 位长期 Token 和一对 Ed25519 密钥。注册成功后长期 Token 立即生效，机器重启后自动沿用。每次同步都要提供长期 Token、用本机私钥签名，并从登记的 IP 连接。`sing-box sub status` 可查看已登记的机器，`sing-box sub nodes` 可查看全部节点。
 
@@ -124,7 +124,7 @@ bash <(wget -qO- https://raw.githubusercontent.com/hyhanyue/sing-box/main/instal
 使用：`sing-box help`
 
 ```
-sing-box script v1.26 (personal fork)
+sing-box script v1.27 (personal fork)
 Usage: sing-box [options]... [args]...
 
 基本:

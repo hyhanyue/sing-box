@@ -119,4 +119,5 @@ def target(value, expected):
             raise ValueError("主服务器端口与注册 Token 中的端口不一致")
         return expected, ip
     authority = "[" + ip + "]" if ":" in ip else ip
-    return https_origin("https://" + authority + (":" + str(port) if port else "")), ip
+    dial_port = hub.DEFAULT_PUBLIC_HTTPS_PORT if port is None else port
+    return https_origin(f"https://{authority}:{dial_port}"), ip
