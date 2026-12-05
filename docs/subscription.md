@@ -6,16 +6,24 @@
 
 ## 安装本次交付的脚本
 
-已有本 fork 标准安装的机器，可以把交付的 `sing-box-1.28.tar.gz` 复制到服务器，再从存放压缩包的目录更新脚本。以下命令只解包脚本与服务模板。
+已安装本 fork 的主服务器可用下列命令从 GitHub 升级管理脚本，并让订阅服务加载新版。
 
 ```sh
-tar -xzf sing-box-1.28.tar.gz -C /etc/sing-box/sh --strip-components=1 \
-  sing-box-1.28/install.sh sing-box-1.28/sing-box.sh sing-box-1.28/src sing-box-1.28/deploy/subscription
+sb update sh v1.29
+systemctl restart sing-box-subscription
+sb sub link
+```
+
+使用 OpenRC 的主服务器执行 `rc-service sing-box-subscription restart` 加载新版。也可以下载 GitHub 的 v1.29 源码包 `sing-box-1.29.tar.gz`，复制到服务器后从存放压缩包的目录更新脚本与服务模板。
+
+```sh
+tar -xzf sing-box-1.29.tar.gz -C /etc/sing-box/sh --strip-components=1 \
+  sing-box-1.29/install.sh sing-box-1.29/sing-box.sh sing-box-1.29/src sing-box-1.29/deploy/subscription
 chmod 0755 /etc/sing-box/sh/sing-box.sh
 sing-box sub --help
 ```
 
-新机器可以完整解包，在 `sing-box-1.28` 目录中执行 `bash install.sh --local-install`。完成基础安装后，通过 `sing-box add` 添加节点。升级已经运行的中心后，重启 `sing-box-subscription` 服务以加载新代码。升级运行中的从机后，重启 `sing-box-subscription-agent` 服务，它会自动沿用原有机器凭据。
+新机器可以完整解包，在 `sing-box-1.29` 目录中执行 `bash install.sh --local-install`。完成基础安装后，通过 `sing-box add` 添加节点。手工更新中心脚本后，同样需要重启订阅服务。升级运行中的从机后，重启 `sing-box-subscription-agent` 服务，它会自动沿用原有机器凭据。
 
 `sing-box update sh` 按 GitHub 默认分支上的版本下载对应标签。若本机脚本版本更新，自动检查会保留本机版本。使用本地交付包期间，也可继续用同一来源的脚本包更新。
 
@@ -116,14 +124,19 @@ systemctl restart caddy
 
 ## 授权、撤销与迁移
 
+在主服务器上，以 root 身份执行以下命令。
+
 ```sh
-sing-box sub grant Alice --days 30
-sing-box sub grant Bob
-sing-box sub status
-sing-box sub revoke Alice
+sb sub link                       # 列出所有有效订阅及到期时间
+sb sub link add Alice --days 30   # 单独给 Alice 开通 30 天
+sb sub link del Alice             # 撤销 Alice 的所有订阅格式及节点账号
 ```
 
-`grant` 签发时显示一次专属链接，可直接导入小火箭和 FlClash。发布机保存令牌摘要。链接遗失或被转发时，撤销这份授权后再签发新链接。`--days` 从签发时起按 24 小时计，省略表示长期。
+每个名称对应一份授权。查询和新增时都会给出两个完整 HTTPS 地址，通用地址供小火箭和 FlClash 使用，FancySS 地址可直接填进路由器的订阅设置。只查一个人可以运行 `sb sub link --name Alice`。按节点标签取地址可以运行 `sb sub link --name Alice --tag home`。标签筛选共用该人的令牌，撤销名称后所有格式和标签地址一并失效。
+
+`--days` 从签发时起按 24 小时计，省略表示长期有效。同时撤销多份订阅可以运行 `sb sub link del Alice Bob`。已有脚本仍可使用 `sb sub grant` 和 `sb sub revoke`。
+
+旧版只保存订阅令牌摘要。升级后，列表会标记尚待原客户端刷新的旧订阅。用原地址成功刷新一次，再次运行 `sb sub link` 就能查到原来的完整地址。中心按摘要校验请求，并用本机独立密钥加密保存可供管理员查询的令牌。迁移或备份主服务器时，请一并保全私有目录 `/etc/sing-box/subscription/` 中的状态和密钥。
 
 在小火箭新建 `Subscribe`（订阅）类型的服务器，在 FlClash 的配置页面添加 URL，填入同一个个人链接即可。FancySS 在这个链接后加 `/fancyss?tag=home`，使用方法见[标签与故障切换](fancyss.md)。日后在已登记的服务器增加节点，发布机到点同步，也可运行 `sing-box sub sync` 提前更新。各客户端在下次刷新订阅时取得新节点，可以按各自的设置自动或手动刷新。
 

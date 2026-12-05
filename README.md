@@ -111,9 +111,17 @@ bash <(wget -qO- https://raw.githubusercontent.com/hyhanyue/sing-box/main/instal
 
 每台新机独立生成一个 256 位长期 Token 和一对 Ed25519 密钥。注册成功后长期 Token 立即生效，机器重启后自动沿用。每次同步都要提供长期 Token、用本机私钥签名，并从登记的 IP 连接。`sing-box sub status` 可查看已登记的机器，`sing-box sub nodes` 可查看全部节点。
 
-每位接收者拥有专属链接和节点账号。小火箭与 FlClash 可以使用同一个地址。VLESS、AnyTLS 和 Trojan 的节点清单每天按指定时区更新，接收者的 UUID 和密码在授权期间保持稳定。
+每位接收者拥有专属订阅和节点账号。节点清单按中心设置的时间和时区同步，已订阅的客户端下次刷新就能获取新增节点。
 
-在中心使用 `sing-box sub grant 名称` 分享，使用 `sing-box sub revoke 名称` 撤销。撤销会立即关闭订阅下载，从节点下一次联系中心（默认每 15 秒）时移除这个人的节点凭据。中心等每台机器应用并确认后才报告完成。失联期间仍可能使用缓存凭据，可在 `sing-box sub status` 查看。应用账号变更会重启该机的 sing-box 服务。
+登录主服务器，以 root 身份管理个人订阅。
+
+```sh
+sb sub link                       # 查询所有人的订阅地址
+sb sub link add Alice --days 30   # 新增 Alice 的订阅，省略 --days 表示长期有效
+sb sub link del Alice             # 撤销 Alice 的订阅及节点账号
+```
+
+查询按名称显示两个完整地址。小火箭和 FlClash 共用通用地址，路由器用 FancySS 地址。中心立即拒绝已撤销的链接，各节点应用撤销后也会拒绝这个人此前保存的账号。执行 `sb sub status` 可以查看尚待确认的节点。
 
 使用 `sing-box sub nodes` 查看节点名，`sing-box sub tag` 为节点或整台机器设置标签。FlClash 配置会按标签生成故障切换和延迟优选组。FancySS 可从按标签筛选的专用订阅导入候选节点。
 
@@ -124,7 +132,7 @@ bash <(wget -qO- https://raw.githubusercontent.com/hyhanyue/sing-box/main/instal
 使用：`sing-box help`
 
 ```
-sing-box script v1.28 (personal fork)
+sing-box script v1.29 (personal fork)
 Usage: sing-box [options]... [args]...
 
 基本:
@@ -142,6 +150,9 @@ Usage: sing-box [options]... [args]...
    qr [name]                                       二维码信息
    url [name]                                      URL 信息
    sub --help                                      配置中心、节点注册、订阅授权与撤销
+   sub link                                        列出个人订阅地址
+   sub link add 名称 [--days 天数]                 创建个人订阅
+   sub link del 名称 [名称 ...]                    撤销个人订阅及节点账号
    log                                             查看日志
 更改:
    full [name] [...]                               更改多个参数

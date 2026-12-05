@@ -12,7 +12,7 @@ import sys
 import time
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 if sys.version_info < (3, 9):
     sys.exit("订阅功能需要 Python 3.9 或以上版本")
@@ -201,6 +201,16 @@ def parser():
     grant.add_argument("name")
     grant.add_argument("--days", type=int, help="可选有效天数")
     commands.add_parser("revoke", help="撤销链接并从所有来源移除该人的账号").add_argument("name")
+    link = commands.add_parser("link", help="在主服务器查看、新增或撤销个人订阅链接",
+                               description="默认按接收者列出全部有效授权的通用和 FancySS 订阅地址。")
+    link.add_argument("--name", dest="filter_name", metavar="名称", help="只查看指定接收者的订阅链接")
+    link.add_argument("--tag", metavar="标签", help="让列出的订阅链接只包含指定标签的节点")
+    actions = link.add_subparsers(dest="link_action", metavar="[{add,del}]")
+    add = actions.add_parser("add", help="为一人创建独立订阅链接和节点账号")
+    add.add_argument("name", metavar="名称")
+    add.add_argument("--days", type=int, metavar="天数", help="有效天数，须为正整数，省略表示长期")
+    delete = actions.add_parser("del", help="一次撤销一个或多个接收者的订阅链接和节点账号")
+    delete.add_argument("names", nargs="+", metavar="名称")
     schedule = commands.add_parser("schedule", help="设置每天同步节点清单的时间和 IANA 时区")
     schedule.add_argument("time", metavar="HH:MM")
     schedule.add_argument("zone", metavar="AREA/CITY")
@@ -216,6 +226,35 @@ def parser():
     commands.add_parser("caddy", help="输出 HTTPS 订阅站点的 Caddy 配置")
     commands.add_parser("apply", help="SSH 受限命令，从标准输入接收该机的授权清单")
     return root
+
+
+def expiry_text(expires):
+    if not expires:
+        return "长期"
+    return dt.datetime.fromtimestamp(expires, dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def print_link_urls(url, query=""):
+    print("通用（小火箭 / FlClash）", url + query, sep="\n")
+    print("FancySS", url + "/fancyss" + query, sep="\n", flush=True)
+
+
+def list_links(name, tag):
+    query = "?" + urlencode({"tag": hub.check_tag(tag)}) if tag is not None else ""
+    entries = hub.link_entries(name)
+    if not entries:
+        print("没有符合条件的有效授权。")
+    for entry in entries:
+        expires = entry["expires"]
+        try:
+            expiry = expiry_text(expires)
+        except (OverflowError, OSError, ValueError):
+            expiry = f"{expires}（Unix 秒）"
+        print("接收者", entry["name"], "有效期", expiry)
+        if entry["url"] is None:
+            print("旧版链接等待原客户端刷新订阅。")
+        else:
+            print_link_urls(entry["url"], query)
 
 
 def enable_agent_service():
@@ -282,6 +321,22 @@ def main():
     elif args.cmd == "revoke":
         hub.revoke(args.name)
         print("已撤销订阅链接，正在移除节点账号。", flush=True)
+    elif args.cmd == "link":
+        if args.link_action is None:
+            list_links(args.filter_name, args.tag)
+            return 0
+        if args.filter_name is not None or args.tag is not None:
+            raise ValueError("--name 和 --tag 仅用于查询订阅链接")
+        if args.link_action == "add":
+            url = hub.grant(args.name, args.days)
+            print("接收者", args.name)
+            print_link_urls(url)
+        elif args.link_action == "del":
+            try:
+                hub.revoke_many(args.names)
+            except KeyError:
+                raise ValueError("撤销名单中有未登记的名称，请用 sb sub link 核对接收者") from None
+            print("已撤销所选接收者的订阅链接，正在移除节点账号。", flush=True)
     elif args.cmd == "schedule":
         hub.schedule(args.time, args.zone)
         return 0
@@ -300,10 +355,7 @@ def main():
         schedule = state["schedule"]
         print("每日同步", f"{schedule['time']} ({schedule['zone']})" if schedule else "尚未设置")
         for name, share in state["shares"].items():
-            expiry = "长期"
-            if share["expires"]:
-                expiry = dt.datetime.fromtimestamp(share["expires"], dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-            print("接收者", name, "有效期", expiry)
+            print("接收者", name, "有效期", expiry_text(share["expires"]))
         for name, source in state["sources"].items():
             status = "已同步" if source["applied"] == state["revision"] else "待同步"
             details = []
@@ -363,6 +415,8 @@ def main():
     if hub.reconcile(force=args.cmd == "sync"):
         if args.cmd == "revoke":
             print("已从所有登记来源移除该接收者的节点账号。")
+        elif args.cmd == "link" and args.link_action == "del":
+            print("已从所有登记来源移除所选接收者的节点账号。")
         return 0
     print("仍有来源未确认。主动注册节点会轮询领取并回执，可用 sing-box sub status 查看进度。", file=sys.stderr)
     return 2

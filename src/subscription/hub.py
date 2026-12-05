@@ -16,6 +16,7 @@ import uuid
 from contextlib import contextmanager
 from zoneinfo import ZoneInfo
 
+import link_tokens
 import node
 from storage import core_dir, lock, private_dir, read_json, write_json
 
@@ -108,6 +109,16 @@ def remove_source(name):
             state["revision"] += 1
 
 
+def _encrypt_token(state, token):
+    # A state backup with encrypted links needs its original key.
+    create_key = not any("token_ciphertext" in share for share in state["shares"].values())
+    return link_tokens.encrypt(state_dir(), token, create_key=create_key)
+
+
+def _link_url(state, token):
+    return f"https://{state['domain']}/s/{token}"
+
+
 def grant(name, days):
     if not name or not name.isprintable() or len(name) > 80 or (days is not None and days < 1):
         raise ValueError("请提供有效的接收者名称和有效天数")
@@ -119,15 +130,51 @@ def grant(name, days):
             raise ValueError("此接收者已有授权，请先撤销旧授权")
         state["shares"][name] = {"id": uuid.uuid4().hex, "secret": secrets.token_hex(32),
                                  "token_hash": hashlib.sha256(token.encode()).hexdigest(),
+                                 "token_ciphertext": _encrypt_token(state, token),
                                  "expires": int(time.time()) + days * 86400 if days else 0}
         state["revision"] += 1
-        return f"https://{state['domain']}/s/{token}"
+        return _link_url(state, token)
+
+
+def link_entries(name=None):
+    """Return active grants, including legacy grants awaiting their next successful download."""
+    state = snapshot()
+    shares = state["shares"]
+    now = time.time()
+    entries = []
+    recipients = sorted(shares) if name is None else (name,)
+    for recipient in recipients:
+        share = shares.get(recipient)
+        if share is None or not active(share, now):
+            if name is not None:
+                raise ValueError("该接收者没有有效的订阅授权")
+            continue
+        url = None
+        if "token_ciphertext" in share:
+            token = link_tokens.decrypt(state_dir(), share["token_ciphertext"], share["token_hash"])
+            url = _link_url(state, token)
+        entries.append({"name": recipient, "expires": share["expires"], "url": url})
+    return entries
+
+
+def revoke_many(names):
+    if isinstance(names, str):
+        names = [names]
+    names = tuple(dict.fromkeys(names))
+    if not names:
+        raise ValueError("请至少提供一个要撤销的接收者名称")
+    with edit() as state:
+        shares = state["shares"]
+        for name in names:
+            if name not in shares:
+                raise KeyError(name)
+        for name in names:
+            del shares[name]
+        state["revision"] += 1
 
 
 def revoke(name):
-    with edit() as state:
-        del state["shares"][name]
-        state["revision"] += 1
+    revoke_many([name])
 
 
 def schedule(clock, timezone):
@@ -348,12 +395,33 @@ def node_tags(source, name):
     return sorted(set(rules.get("*", [])) | set(rules.get(name, [])))
 
 
+def _backfill_link(name, share, token):
+    """Return False if the grant changed while its legacy profile was being rendered."""
+    try:
+        with edit() as state:
+            current = state["shares"].get(name)
+            if (current is None or current["id"] != share["id"] or not active(current, time.time())
+                    or not hmac.compare_digest(current["token_hash"], share["token_hash"])):
+                return False
+            if "token_ciphertext" not in current:
+                ciphertext = _encrypt_token(state, token)
+                # Generating the publisher's first RSA key can cross the expiry deadline.
+                if not active(current, time.time()):
+                    return False
+                current["token_ciphertext"] = ciphertext
+    except (OSError, ValueError):
+        # Keep serving the authenticated download. The next success will retry the write.
+        pass
+    return True
+
+
 def profile(token, output="clash", tag=None):
     state = snapshot()
     digest = hashlib.sha256(token.encode()).hexdigest()
-    share = next((s for s in state["shares"].values()
-                  if hmac.compare_digest(s["token_hash"], digest) and active(s, time.time())), None)
-    if share is None:
+    for name, share in state["shares"].items():
+        if hmac.compare_digest(share["token_hash"], digest) and active(share, time.time()):
+            break
+    else:
         return 404, b""
     proxies = []
     grouped = {}
@@ -383,10 +451,14 @@ def profile(token, output="clash", tag=None):
     if output == "fancyss":
         import fancyss
         try:
-            return 200, fancyss.render(proxies)
+            content = fancyss.render(proxies)
         except ValueError:
             return 422, b""
-    return 200, clash_yaml(proxies, grouped, tag)
+    else:
+        content = clash_yaml(proxies, grouped, tag)
+    if "token_ciphertext" not in share and not _backfill_link(name, share, token):
+        return 404, b""
+    return 200, content
 
 
 def clash_yaml(proxies, grouped, tag):
