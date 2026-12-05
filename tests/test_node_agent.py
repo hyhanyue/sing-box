@@ -94,6 +94,55 @@ class OutboundAgent(unittest.TestCase):
     def join(self, **kwargs):
         agent.join(self.url, "east", "", self.invite, **kwargs)
 
+    def test_local_add_edit_delete_and_lost_receipt_use_the_enrolled_identity(self):
+        self.enter(patch.object(agent, "_post", self.post))
+        self.join()
+        conf = self.root / "conf"
+        conf.mkdir()
+        file = conf / "test.json"
+        file.write_text('{"password":"test-private-password"}')
+        first = agent.inventory_notice()
+        self.job = {"id": "added", "request": {"operation": "inventory"}, "inventory_notice": first}
+        read_node = self.enter(patch.object(agent.node, "apply", return_value={"nodes": []}))
+        self.lose_ack = True
+        with self.assertRaisesRegex(ValueError, "中断"):
+            agent.once()
+        file.write_text('{"password":"test-private-password-changed"}')
+        changed = agent.inventory_notice()
+        self.assertNotEqual(first, changed)
+        self.assertEqual(agent.once(), "applied")
+        self.assertEqual(json.loads(self.path.read_text())["reported_inventory"], first)
+        self.job = {"id": "changed", "request": {"operation": "inventory"}, "inventory_notice": changed}
+        self.assertEqual(agent.once(), "applied")
+        self.assertEqual(agent.once(), "idle")
+        self.assertNotIn("inventory_notice", self.calls[-1][2])
+        file.unlink()
+        deleted = agent.inventory_notice()
+        self.job = {"id": "deleted", "request": {"operation": "inventory"}, "inventory_notice": deleted}
+        self.assertEqual(agent.once(), "applied")
+        self.assertEqual([body["inventory_notice"] for action, _, body in self.calls
+                          if action == "poll" and "inventory_notice" in body], [first, changed, deleted])
+        self.assertEqual(read_node.call_count, 3)
+        self.assertEqual(len([a for a, _, _ in self.calls if a == "register"]), 1)
+        self.assertNotIn("test-private-password", json.dumps(self.requests))
+
+    def test_older_center_can_continue_serving_work_while_notification_is_pending(self):
+        def old_center(state, action, bearer, payload):
+            response = self.post(state, action, bearer, payload)
+            if action == "poll" and "inventory_notice" in payload:
+                raise agent._HTTPStatus(400, action)
+            return response
+        self.enter(patch.object(agent, "_post", old_center))
+        self.join()
+        (self.root / "conf").mkdir()
+        self.job = {"id": "prior-release", "request": {"operation": "inventory"}}
+        self.enter(patch.object(agent.node, "apply", return_value={"nodes": []}))
+        self.assertEqual(agent.once(), "applied")
+        polls = [body for action, _, body in self.calls if action == "poll"]
+        self.assertIn("inventory_notice", polls[-2])
+        self.assertEqual(polls[-1], {"name": "east"})
+        self.assertNotIn("reported_inventory", json.loads(self.path.read_text()))
+
     def test_registration_recovers_with_same_machine_identity_after_lost_response(self):
         self.enter(patch.object(agent, "_post", self.post))
         self.lose_register = True

@@ -26,6 +26,7 @@ show_help() {
             "   sub link [--name 名称] [--tag 标签]             在主服务器查看通用和 FancySS 订阅链接"
             "   sub link add 名称 [--days 天数]                 创建个人订阅链接，省略天数表示长期"
             "   sub link del 名称 [名称 ...]                    撤销指定接收者的订阅链接和节点账号"
+            "   rotate [天数 | off] [--lead 分钟] [--grace 分钟] 查看或设置协议凭据轮换"
             "   log                                             查看日志"
             # "   logerr                                          查看错误日志\n"
             "更改:"

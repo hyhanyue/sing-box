@@ -19,6 +19,7 @@ if sys.version_info < (3, 9):
 
 import hub
 import node
+import rotation
 
 
 def subscription_target(target):
@@ -215,6 +216,11 @@ def parser():
     schedule = commands.add_parser("schedule", help="设置每天同步节点清单的时间和 IANA 时区")
     schedule.add_argument("time", metavar="HH:MM")
     schedule.add_argument("zone", metavar="AREA/CITY")
+    rotate = commands.add_parser("rotate", prog="sb rotate", help="查看或配置节点协议密码和 UUID 的轮换")
+    rotate.add_argument("days", nargs="?", metavar="天数|off", help="每 N 天轮换，off 关闭今后的轮换")
+    rotate.add_argument("--lead", type=int, metavar="分钟", help="在发布前多久准备，默认 10 分钟")
+    rotate.add_argument("--grace", type=int, metavar="分钟", help="发布后原凭据的过渡时间，默认 30 分钟")
+    rotate.add_argument("--menu", action="store_true", help="交互配置")
     commands.add_parser("sync", help="立即同步全部节点")
     commands.add_parser("tick", help="处理日程、已到期授权和未完成的同步")
     commands.add_parser("status", help="查看来源状态、接收者和日程")
@@ -281,6 +287,62 @@ def sync_result(force=False, revoked=False):
     return 2
 
 
+def show_rotation(state):
+    settings = state.get("credential_schedule")
+    schedule = rotation.clock(state)
+    zone = rotation.ZoneInfo(schedule["zone"])
+    def display(stamp):
+        return dt.datetime.fromtimestamp(stamp, zone).strftime("%Y-%m-%d %H:%M")
+    if settings:
+        publish = settings["next_at"]
+        print(f"协议凭据每 {settings['days']} 天轮换，时区 {zone}，旧凭据过渡 {settings['grace']} 分钟")
+        print("下次准备", display(publish - settings["lead"] * 60), "发布", display(publish))
+    else:
+        print("定时轮换已关闭")
+    stages = {"prepare": "准备新凭据", "activate": "切换主凭据", "clean": "移除旧凭据"}
+    for name, source in state["sources"].items():
+        turn = source.get("rotation")
+        if turn:
+            print(name, stages[turn["phase"]], "已确认" if turn.get("ready") else "待节点确认")
+
+
+def manage_rotation(args):
+    if not (hub.state_dir() / "state.json").is_file():
+        raise ValueError("请在已初始化的订阅主服务器上设置节点凭据轮换")
+    state = hub.snapshot()
+    days, lead, grace = args.days, args.lead, args.grace
+    if args.menu:
+        if days is not None or lead is not None or grace is not None:
+            raise ValueError("--menu 请单独使用")
+        show_rotation(state)
+        current = state.get("credential_schedule", {})
+        try:
+            days = input("每隔几天轮换？输入 off 关闭，回车返回主菜单：").strip()
+            if not days:
+                return
+            if days != "off":
+                before = current.get("lead", rotation.DEFAULT_LEAD)
+                overlap = current.get("grace", rotation.DEFAULT_GRACE)
+                lead = int(input(f"提前几分钟准备？[默认 {before}] ").strip() or before)
+                grace = int(input(f"旧凭据保留多少分钟？[默认 {overlap}] ").strip() or overlap)
+        except (EOFError, KeyboardInterrupt):
+            return
+    if days is not None:
+        if days == "off" and (lead is not None or grace is not None):
+            raise ValueError("关闭轮换请使用 sb rotate off")
+        if days != "off" and (not days.isascii() or not days.isdecimal() or int(days) < 1):
+            raise ValueError("请输入正整数天数，或使用 off 关闭轮换")
+        with hub.edit() as state:
+            current = state.get("credential_schedule", {})
+            rotation.configure(state, 0 if days == "off" else int(days),
+                               current.get("lead", rotation.DEFAULT_LEAD) if lead is None else lead,
+                               current.get("grace", rotation.DEFAULT_GRACE) if grace is None else grace,
+                               time.time())
+    elif lead is not None or grace is not None:
+        raise ValueError("设置提前或过渡时间时请指定轮换天数")
+    show_rotation(state)
+
+
 def enable_agent_service():
     name = "sing-box-subscription-agent"
     templates = Path(__file__).resolve().parents[2] / "deploy/subscription"
@@ -300,6 +362,9 @@ def enable_agent_service():
 def main():
     os.umask(0o077)
     args = parser().parse_args()
+    if args.cmd == "rotate":
+        manage_rotation(args)
+        return 0
     if args.cmd == "apply":
         print(json.dumps(node.apply(json.load(sys.stdin))))
         return 0

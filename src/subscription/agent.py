@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import enrollment
@@ -279,12 +280,34 @@ def _ack(path, state):
         outcome = "superseded"
     else:
         outcome = "applied"
+        if pending.get("inventory_notice"):
+            state["reported_inventory"] = pending["inventory_notice"]
         if pending["retire"]:
             _retire(state)
             outcome = "retired"
     del state["pending_ack"]
     write_json(path, state)
     return outcome
+
+
+def inventory_notice():
+    """Fingerprint local configuration metadata; node contents and passwords stay on this machine."""
+    home = core_dir()
+    conf = home / "conf"
+    if not conf.is_dir():
+        return None
+    metadata = []
+    caddy = Path(os.environ.get("SING_BOX_CADDY_DIR", "/etc/caddy"))
+    paths = [home / "config.json", home / "bin/tls.cer", *sorted(conf.glob("*.json")),
+             caddy / "Caddyfile", *sorted((caddy / "233boy").glob("*.conf"))]
+    for path in paths:
+        try:
+            stat_result = path.stat()
+        except FileNotFoundError:
+            continue
+        metadata.append((str(path), stat_result.st_ino, stat_result.st_size,
+                         stat_result.st_mtime_ns, stat_result.st_ctime_ns))
+    return hashlib.sha256(json.dumps(metadata).encode()).hexdigest()
 
 
 def once():
@@ -301,35 +324,61 @@ def once():
             outcome = _ack(path, state)
             if outcome != "superseded":
                 return outcome
+        before = inventory_notice()
+        outcome = _poll_once(path, state, before)
+        if outcome == "applied" and state.get("reported_inventory") is not None:
+            # Applying accounts can rewrite the inbound files. Confirm their final inventory
+            # now; a simultaneous local edit still gets its own signed notice.
+            after = inventory_notice()
+            if after is not None and after != before and _poll_once(path, state, after) == "retired":
+                return "retired"
+        return outcome
+
+
+def _poll_once(path, state, notice):
+    poll_body = {"name": state["name"]}
+    if notice is not None and notice != state.get("reported_inventory"):
+        poll_body["inventory_notice"] = notice
+    try:
         try:
-            response = _signed_post(path, state, "poll", state["key"], {"name": state["name"]})
+            response = _signed_post(path, state, "poll", state["key"], poll_body)
         except _HTTPStatus as error:
-            if error.action != "poll" or error.status != 410:
+            if error.status != 400 or "inventory_notice" not in poll_body:
                 raise
-            # This authenticated status is only returned for a confirmed retired source.
-            _retire(state)
-            write_json(path, state)
-            return "retired"
-        if "job" not in response:
-            raise ValueError("配置中心响应缺少任务字段")
-        job = response["job"]
-        if job is None:
-            return "idle"
-        if (not isinstance(job, dict) or not isinstance(job.get("request"), dict)
-                or not isinstance(job.get("id"), str) or not 1 <= len(job["id"]) <= 256):
-            raise ValueError("配置中心返回了无效的任务")
-        try:
-            receipt = node.apply(job["request"])
-        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
-            _signed_post(path, state, "ack", state["key"],
-                         {"name": state["name"], "id": job["id"], "error": "apply-failed"})
-            raise ValueError("从节点未能应用任务，请检查本机配置与 sing-box 服务") from None
-        # Persist only the public receipt; the node's own journal has fenced the operation.
-        state["pending_ack"] = {"id": job["id"], "receipt": receipt,
-                                "retire": job["request"].get("operation") == "retire"}
+            # Older centers accept only the original poll. Keep the notice pending.
+            response = _signed_post(path, state, "poll", state["key"], {"name": state["name"]})
+    except _HTTPStatus as error:
+        if error.action != "poll" or error.status != 410:
+            raise
+        # This authenticated status is only returned for a confirmed retired source.
+        _retire(state)
         write_json(path, state)
-        outcome = _ack(path, state)
-        return "idle" if outcome == "superseded" else outcome
+        return "retired"
+    if "job" not in response:
+        raise ValueError("配置中心响应缺少任务字段")
+    job = response["job"]
+    if job is None:
+        if notice is not None and response.get("inventory_notice") == notice and state.get("reported_inventory") != notice:
+            state["reported_inventory"] = notice
+            write_json(path, state)
+        return "idle"
+    if (not isinstance(job, dict) or not isinstance(job.get("request"), dict)
+            or not isinstance(job.get("id"), str) or not 1 <= len(job["id"]) <= 256):
+        raise ValueError("配置中心返回了无效的任务")
+    try:
+        receipt = node.apply(job["request"])
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        _signed_post(path, state, "ack", state["key"],
+                     {"name": state["name"], "id": job["id"], "error": "apply-failed"})
+        raise ValueError("从节点未能应用任务，请检查本机配置与 sing-box 服务") from None
+    # Persist only the public receipt; the node's own journal has fenced the operation.
+    state["pending_ack"] = {"id": job["id"], "receipt": receipt,
+                            "retire": job["request"].get("operation") == "retire"}
+    if notice is not None and notice == job.get("inventory_notice"):
+        state["pending_ack"]["inventory_notice"] = notice
+    write_json(path, state)
+    outcome = _ack(path, state)
+    return "idle" if outcome == "superseded" else outcome
 
 
 def run():

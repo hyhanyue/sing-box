@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import ssl
 import subprocess
@@ -14,9 +15,10 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from storage import core_dir, lock, private_dir, read_json, write_json
+import node_rotation
 
 
-PROTOCOLS = {"vless", "anytls", "trojan", "hysteria2"}
+PROTOCOLS = node_rotation.PROTOCOLS
 HEX_ID = re.compile(r"[0-9a-f]{32}")
 
 
@@ -179,6 +181,10 @@ def validate_request(request):
     if not isinstance(owner, str) or not HEX_ID.fullmatch(owner) or type(revision) is not int or revision < 1:
         raise ValueError("无效的订阅主机或配置版本")
     operation = request.get("operation", "apply")
+    if "protocol_rotation" in request:
+        if operation != "apply":
+            raise ValueError("协议轮换需要完整账号清单")
+        node_rotation.validate(request["protocol_rotation"])
     if operation == "inventory":
         return
     if operation not in ("apply", "retire"):
@@ -234,7 +240,19 @@ def apply(request):
         if revision < previous.get("revision", 0) or (
                 revision == previous.get("revision") and signature != previous["signature"]):
             raise ValueError("拒绝过期或冲突的账号清单")
-        changes = {file: data for file, data in configs.items() if apply_users(data, owner, accounts)}
+        plan = request.get("protocol_rotation")
+        prior_plan = previous.get("protocol_rotation")
+        if revision == previous.get("revision") and prior_plan and plan != prior_plan and (
+                plan or prior_plan["phase"] != "clean"):
+            raise ValueError("相同配置版本的协议轮换任务冲突")
+        salt = previous.get("rotation_salt")
+        if plan and not salt:
+            salt = secrets.token_hex(32)
+        changes = {}
+        for file, data in configs.items():
+            rotated = node_rotation.update(data, owner, plan, salt) if plan or operation == "retire" else False
+            if apply_users(data, owner, accounts) or rotated:
+                changes[file] = data
         # A local alias of a managed JSON file already sees the atomic replacement.
         for file in list(changes):
             if file.is_symlink():
@@ -244,9 +262,14 @@ def apply(request):
         # A locally deleted file might still be active in the running process.
         by_id = {a["id"]: a for a in accounts}
         withdrawn = any(by_id.get(a["id"]) != a for a in previous.get("accounts", []))
-        must_restart = bool(changes or previous.get("restart") or withdrawn)
+        must_restart = bool(changes or previous.get("restart") or withdrawn
+                            or (plan and plan["phase"] == "clean" and prior_plan != plan))
         record = {"owner": owner, "revision": revision, "signature": signature,
                   "accounts": accounts, "restart": must_restart}
+        if salt:
+            record["rotation_salt"] = salt
+        if plan:
+            record["protocol_rotation"] = plan
         if changes:
             with tempfile.TemporaryDirectory(dir=state) as tmp:
                 stage = Path(tmp) / "conf"
@@ -266,8 +289,11 @@ def apply(request):
             write_json(path, record)
         # Retirement only requires confirmed removal, even if old public metadata is broken.
         public = {"nodes": []} if operation == "retire" else inventory(configs, home)
-        return {"owner": owner, "revision": revision, "signature": signature,
-                "restarted": must_restart, **public}
+        receipt = {"owner": owner, "revision": revision, "signature": signature,
+                   "restarted": must_restart, **public}
+        if plan:
+            receipt["protocol_rotation"] = plan
+        return receipt
 
 
 def legacy_file(action, path, old=None):
@@ -297,6 +323,16 @@ def legacy_file(action, path, old=None):
         record = state / "applied.json"
         if record.exists():
             prior = read_json(record)
+            plan = prior.get("protocol_rotation")
+            if plan and len(inbounds) == 1 and inbounds[0].get("type") in PROTOCOLS:
+                original = old or path
+                if original.exists():
+                    prior_inbounds = read_json(original).get("inbounds", [])
+                    if len(prior_inbounds) == 1 and prior_inbounds[0].get("type") == inbounds[0]["type"]:
+                        markers = node_rotation.prefix(prior["owner"])
+                        inbounds[0].setdefault("users", []).extend(
+                            u for u in prior_inbounds[0].get("users", []) if u.get("name", "").startswith(markers))
+                node_rotation.update(data, prior["owner"], plan, prior["rotation_salt"])
             apply_users(data, prior["owner"], prior["accounts"])
         rename = old is not None and old != path
         if rename:

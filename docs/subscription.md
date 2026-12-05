@@ -9,21 +9,21 @@
 已安装本 fork 的主服务器可用下列命令从 GitHub 升级管理脚本，并让订阅服务加载新版。
 
 ```sh
-sb update sh v1.30
+sb update sh v1.31
 systemctl restart sing-box-subscription
 sb sub link
 ```
 
-使用 OpenRC 的主服务器执行 `rc-service sing-box-subscription restart` 加载新版。也可以下载 GitHub 的 v1.30 源码包 `sing-box-1.30.tar.gz`，复制到服务器后从存放压缩包的目录更新脚本与服务模板。
+使用 OpenRC 的主服务器执行 `rc-service sing-box-subscription restart` 加载新版。也可以下载 GitHub 的 v1.31 源码包 `sing-box-1.31.tar.gz`，复制到服务器后从存放压缩包的目录更新脚本与服务模板。
 
 ```sh
-tar -xzf sing-box-1.30.tar.gz -C /etc/sing-box/sh --strip-components=1 \
-  sing-box-1.30/install.sh sing-box-1.30/sing-box.sh sing-box-1.30/src sing-box-1.30/deploy/subscription
+tar -xzf sing-box-1.31.tar.gz -C /etc/sing-box/sh --strip-components=1 \
+  sing-box-1.31/install.sh sing-box-1.31/sing-box.sh sing-box-1.31/src sing-box-1.31/deploy/subscription
 chmod 0755 /etc/sing-box/sh/sing-box.sh
 sing-box sub --help
 ```
 
-新机器可以完整解包，在 `sing-box-1.30` 目录中执行 `bash install.sh --local-install`。完成基础安装后，通过 `sing-box add` 添加节点。手工更新中心脚本后，同样需要重启订阅服务。升级运行中的从机后，重启 `sing-box-subscription-agent` 服务，它会自动沿用原有机器凭据。
+已注册的 systemd 从机执行 `sb update sh v1.31` 和 `systemctl restart sing-box-subscription-agent`。OpenRC 从机使用 `rc-service sing-box-subscription-agent restart`。升级后沿用本机已有身份。新机器可以完整解包，在 `sing-box-1.31` 目录中执行 `bash install.sh --local-install`，再通过 `sing-box add` 添加节点。
 
 `sing-box update sh` 按 GitHub 默认分支上的版本下载对应标签。若本机脚本版本更新，自动检查会保留本机版本。使用本地交付包期间，也可继续用同一来源的脚本包更新。
 
@@ -34,10 +34,35 @@ sing-box sub --help
 ```sh
 sing-box sub init sub.example.net
 sing-box sub source-add local local.example.net
-sing-box sub schedule 03:15 Asia/Shanghai
+sing-box sub schedule 03:00 Asia/Shanghai
 ```
 
-每天的时间和 IANA 时区由部署者设置。调度器约每分钟检查一次，到点各机同步节点清单。相同的接收者继续使用原链接、UUID 和密码。停机错过时间时会补最近应执行的一次，同一日夏令时回拨只刷新一次。主动刷新可执行 `sing-box sub sync`。
+每天的时间和 IANA 时区由部署者设置。调度器约每分钟检查一次，到点各机同步节点清单。默认保留相同接收者的链接、UUID 和密码。停机错过时间时会补最近应执行的一次，同一日夏令时回拨只刷新一次。在中心手动同步可执行 `sb sub sync`。
+
+## 从机主动上报节点变更
+
+在已注册的从机上执行 `sb add`、`sb change` 或 `sb del`，代理服务会在下一次出站 HTTPS 连接时通知中心，默认间隔约 15 秒。中心在响应中要求更新清单，从机随即上报可发布的节点信息。中心收到有效回执即更新原订阅，客户端下次刷新便能看到变更。从机可以用 `sb sub agent-once` 立即上报一次，中心用 `sb sub nodes` 查看结果。离线期间的修改在重连后合并上报。通过 SSH 管理的来源仍走中心的定时或手动同步。
+
+首次注册时使用短 Token。日常通知和回执自动使用本机长期 Token、一次性挑战和 Ed25519 签名，中心核对已登记的出口 IP。从机只需出站连接中心。通知只带变更摘要，回执包含公开清单，节点原始登录密码和机器签名私钥保存在从机。
+
+## 每隔几天轮换协议密码和 UUID
+
+主服务器和所有参与轮换的来源先升级到 v1.31 或更新版本。在主服务器输入 `sb` 选择 **12) 协议凭据轮换**，或使用以下命令。
+
+```sh
+sb rotate                         # 查看下一次准备、发布时间和正在轮换的来源
+sb rotate 1 --lead 10 --grace 30  # 每天轮换，提前 10 分钟准备，旧凭据过渡 30 分钟
+sb rotate 7 --lead 5 --grace 60   # 每 7 天轮换，提前 5 分钟准备，旧凭据过渡 60 分钟
+sb rotate off                     # 停止发起新一轮，完成已开始的交接
+```
+
+第一轮以启用后的下一个同步时刻为准，以后按所设天数重复。轮换跟随中心的同步时间和时区，未设置时采用北京时间 03:00。下面是每日轮换、提前 10 分钟准备、过渡 30 分钟时的安排。
+
+- **02:50** 起各来源准备新的 VLESS UUID 和 AnyTLS、Trojan、Hysteria2 密码。此时各来源开始同时接受新旧登录，订阅继续提供旧凭据。
+- **03:00** 起，中心按来源发布已经准备并确认的新凭据。离线或应用失败的来源继续提供上次确认的凭据，恢复后单独切换。
+- **03:30** 起，按时发布且已确认切换的来源可以清除旧凭据。延迟发布的来源从实际发布时起计算过渡时间。每次使用新配置重启 sing-box 时，当前连接可能短暂重连。
+
+端口、证书和个人订阅地址继续沿用。客户端应在过渡期内刷新订阅，离线客户端恢复后也可用原订阅地址获取新配置。直接保存的单节点链接带有当时的登录凭据，切换后可在来源上用 `sb url <配置名>` 获取新链接。撤销个人分享仍会移除该人的各代账号。
 
 ## 启动 HTTPS 发布和调度
 
@@ -144,9 +169,9 @@ sb sub link del Alice             # 撤销 Alice 的所有订阅格式及节点�
 
 发布机即时拒绝已撤销或已到期的链接。主动注册的来源在下一次轮询领取撤销指令，默认约 15 秒，再删除该人的账号、重启 sing-box 并向中心确认。该人即使保留着旧配置也无法再连接这台节点。**授权变化引起服务重启时，该台服务器上其他人的现有连接也会短暂中断，可以用原配置重连。**
 
-如果以前直接把管理员使用的 `vless://`、`trojan://` 或 `anytls://` 链接交给过别人，迁移时需要单独更换那些已分享的原始 UUID 或密码，并让对方改用个人订阅。个人订阅只能撤销它为该接收者签发的凭据。
+如果以前直接把管理员使用的 `vless://`、`trojan://` 或 `anytls://` 链接交给过别人，可在来源上更换该原始密码或 UUID，或启用上述协议凭据轮换，待过渡期结束后通过个人订阅分享。个人订阅的撤销针对该接收者的独立账号。
 
-有来源尚未回执时，管理命令可能返回 `2`。用 `sing-box sub status` 查看待确认的机器。失去与中心联系的机器仍可能接受已缓存的账号，恢复后会主动补领撤销指令。来源暂时离线时，其他有效接收者仍可获取该来源上次确认的节点清单。使用原脚本的 `add`、`change`、`del` 管理节点，更改会在下次清单刷新时反映到订阅。
+有来源尚未回执时，管理命令可能返回 `2`。用 `sing-box sub status` 查看待确认的机器。失去与中心联系的机器仍可能接受已缓存的账号，恢复后会主动补领撤销指令。来源暂时离线时，其他有效接收者仍可获取该来源上次确认的节点清单。
 
 部分旧的 WS、H2 或 HTTPUpgrade 节点使用原始账号凭据作为公开路径。同步会跳过这些节点并提示来源。在源机运行 `sing-box change <配置文件名> path auto` 设置独立路径，更新原有客户端的路径后再执行 `sing-box sub sync`。新建节点默认生成独立路径。
 

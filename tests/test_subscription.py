@@ -17,8 +17,11 @@ REPO = Path(__file__).resolve().parents[1]
 MODULES = REPO / "src/subscription"
 sys.path.insert(0, str(MODULES))
 
+import agent
 import hub
 import node
+import rotation
+import signed_registry
 
 
 HOSTS = ("local", "east", "west")
@@ -171,6 +174,98 @@ sys.exit((home / "reject-config").exists())
 
     def restarts(self):
         return [(self.root / h / "restarts").read_text().count("restart") for h in HOSTS]
+
+    def test_enrolled_machine_pushes_local_add_edit_and_delete_into_an_existing_subscription(self):
+        token = self.grant("Alice")
+        hub.remove_source("east")
+        self.assertTrue(hub.reconcile())
+        east, center = self.root / "east", self.root / "local"
+        # Use a wire-valid public key in this source's simulated REALITY configuration.
+        vless = east / "conf/vless.json"
+        data = read(vless)
+        data["outbounds"][0]["tag"] = "public_key_" + "A" * 43
+        write_json(vless, data)
+        ip = "192.0.2.16"
+        invite = signed_registry.invite(peer_ip=ip)
+        def post(state, action, bearer, body):
+            with patch.dict(os.environ, SING_BOX_HOME=str(center)):
+                status, reply = signed_registry.route(action, bearer, body, ip)
+            if status != 200:
+                raise agent._HTTPStatus(status, action)
+            return reply
+        def published():
+            with patch.dict(os.environ, SING_BOX_HOME=str(center)):
+                return {p["name"]: p for p in self.proxies(token)}
+        with patch.dict(os.environ, SING_BOX_HOME=str(east)), patch.object(agent, "_post", post):
+            agent.join("https://center.example", "east", "east.example.net", invite)
+            self.assertEqual(agent.once(), "applied")
+            self.assertEqual(agent.once(), "idle")
+            old = published()
+            path = east / "conf/mobile.json"
+            for port in (24123, 25123):
+                config = inbound_config("anytls", "east.example.net", port)
+                with patch.object(sys, "stdin", io.StringIO(json.dumps(config))):
+                    node.legacy_file("write", path)
+                self.assertEqual(agent.once(), "applied")
+                view = published()
+                self.assertEqual(view.pop("east/mobile")["port"], port)
+                self.assertEqual(view, old)
+            node.legacy_file("delete", path)
+            self.assertEqual(agent.once(), "applied")
+            self.assertEqual(published(), old)
+            self.assertEqual(agent.once(), "idle")
+
+    def test_each_source_publishes_only_installed_credentials_and_retires_them_after_its_grace(self):
+        before = timestamp("2026-12-05T02:40:00+08:00")
+        def tick(minutes):
+            with patch("time.time", return_value=before + minutes * 60):
+                return hub.reconcile()
+        with patch("time.time", return_value=before):
+            token = self.grant("Alice")
+            hub.schedule("03:00", "Asia/Shanghai")
+            with hub.edit() as state:
+                rotation.configure(state, 1, 10, 30, before)
+        url = hub.link_entries("Alice")[0]["url"]
+        original = self.proxies(token)
+        def login(proxy):
+            return proxy["uuid" if proxy["type"] == "vless" else "password"]
+        original_owner = read(self.root / "local/running.json")["vless"]["inbounds"][0]["users"][0]["uuid"]
+        offline = self.root / "west/offline"
+        offline.touch()
+        self.assertTrue(tick(9))
+        self.assertFalse(tick(10))
+        self.assertEqual(self.proxies(token), original)
+        restarts = self.restarts()
+        self.assertFalse(tick(11))
+        self.assertEqual(self.restarts(), restarts)
+        self.assertFalse(tick(20))
+        published = self.proxies(token)
+        for old, new in zip(original, published):
+            self.assertEqual({k: v for k, v in old.items() if k not in ("password", "uuid")},
+                             {k: v for k, v in new.items() if k not in ("password", "uuid")})
+            self.assertEqual(login(old) == login(new), old["name"].startswith("west/"))
+            self.assertTrue(self.accepts(old) and self.accepts(new))
+        active_owners = read(self.root / "local/running.json")["vless"]["inbounds"][0]["users"]
+        self.assertNotEqual(active_owners[0]["uuid"], original_owner)
+        self.assertIn(original_owner, [u["uuid"] for u in active_owners])
+        self.assertFalse(tick(50))
+        self.assertNotIn(original_owner, [u["uuid"] for u in read(self.root / "local/running.json")
+                                          ["vless"]["inbounds"][0]["users"]])
+        for proxy in original:
+            self.assertEqual(self.accepts(proxy), proxy["name"].startswith("west/"))
+        offline.unlink()
+        self.assertTrue(tick(65))
+        self.assertEqual(published, self.proxies(token))
+        self.assertTrue(tick(66))
+        for old, new in zip(original, self.proxies(token)):
+            self.assertNotEqual(login(old), login(new))
+            self.assertTrue(self.accepts(new))
+        self.assertTrue(tick(95))
+        self.assertTrue(all(self.accepts(p) for p in original if p["name"].startswith("west/")))
+        self.assertTrue(tick(96))
+        self.assertFalse(any(self.accepts(p) for p in original))
+        self.assertEqual(hub.link_entries("Alice")[0]["url"], url)
+        self.assertTrue(all("rotation" not in s for s in hub.snapshot()["sources"].values()))
 
     def test_hy2_is_opt_in_and_its_recipient_password_is_revocable(self):
         conf = self.root / "local/conf"

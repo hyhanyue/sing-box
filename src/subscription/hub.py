@@ -18,6 +18,8 @@ from zoneinfo import ZoneInfo
 
 import link_tokens
 import node
+import node_rotation
+import rotation
 from storage import core_dir, lock, private_dir, read_json, write_json
 
 
@@ -192,6 +194,7 @@ def schedule(clock, timezone):
             return
         state["schedule"] = new
         now = time.time()
+        rotation.reset_next(state, now)
         day = due_day(new, now)
         if not day.startswith(dt.datetime.fromtimestamp(now, zone).date().isoformat() + "@"):
             # The first scheduled time is still ahead. Do not backfill yesterday on setup.
@@ -225,11 +228,15 @@ def expire_shares(state, now):
         state["revision"] += 1
 
 
-def account(share, source):
+def account(share, source, epoch=0):
     secret = bytes.fromhex(share["secret"])
+    uid = share["id"]
+    if epoch:
+        secret = hmac.digest(secret, f"sing-box/protocol-rotation/v1/{epoch}".encode(), "sha256")
+        uid = hmac.digest(secret, (source + "/id").encode(), "sha256")[:16].hex()
     def derive(purpose):
         return hmac.digest(secret, (source + "/" + purpose).encode(), "sha256")
-    return {"id": share["id"], "uuid": str(uuid.UUID(bytes=derive("uuid")[:16], version=4)),
+    return {"id": uid, "uuid": str(uuid.UUID(bytes=derive("uuid")[:16], version=4)),
             "password": base64.urlsafe_b64encode(derive("password")).rstrip(b"=").decode()}
 
 
@@ -237,7 +244,12 @@ def source_accounts(state, label, source):
     if source["retiring"]:
         return []
     shares = sorted(state["shares"].values(), key=lambda s: s["id"])
-    return [account(s, source.get("credential_scope", label)) for s in shares]
+    return [account(s, source.get("credential_scope", label), epoch)
+            for s in shares for epoch in rotation.epochs(source)]
+
+
+def confirmed_members(state):
+    return [s["id"] for s in state["shares"].values()]
 
 
 def deliver(source, request):
@@ -252,6 +264,10 @@ def deliver(source, request):
 
 
 def validate_nodes(response, request):
+    if "protocol_rotation" in response:
+        node_rotation.validate(response["protocol_rotation"])
+    if response.get("protocol_rotation") != request.get("protocol_rotation"):
+        raise ValueError("节点尚未确认协议凭据轮换，请核对节点脚本版本")
     expected = (request["signature"] if request.get("operation") == "inventory"
                 else node.account_signature(request["accounts"]))
     if (response["owner"] != request["owner"] or type(response["revision"]) is not int
@@ -283,6 +299,9 @@ def sync_source(state, label, source, day, force):
     request = {"owner": state["owner"], "revision": revision}
     if apply:
         request.update(operation="retire" if source["retiring"] else "apply", accounts=accounts)
+        plan = rotation.plan(source)
+        if plan:
+            request["protocol_rotation"] = plan
     else:
         request.update(operation="inventory", signature=node.account_signature(accounts))
     try:
@@ -320,7 +339,8 @@ def sync_source(state, label, source, day, force):
             del current["sources"][label]
         else:
             receipt = current["sources"][label]
-            receipt.update(applied=revision, nodes=nodes, members=[a["id"] for a in accounts])
+            receipt.update(applied=revision, nodes=nodes, members=confirmed_members(state))
+            rotation.confirm(receipt, request)
             receipt.pop("inventory_retry", None)
             if state["schedule"] == current["schedule"]:
                 receipt["day"] = day
@@ -338,9 +358,11 @@ def reconcile(force=False):
         while True:
             now = time.time()
             state = snapshot()
-            if any(not active(s, now) for s in state["shares"].values()):
+            if (state.get("credential_schedule") or any(s.get("rotation") for s in state["sources"].values())
+                    or any(not active(s, now) for s in state["shares"].values())):
                 with edit() as current:
                     expire_shares(current, now)
+                    rotation.advance(current, now)
                 state = snapshot()
             day = due_day(state["schedule"], now)
             results = []
@@ -432,7 +454,7 @@ def profile(token, output="clash", tag=None):
         if source["retiring"] or share["id"] not in source["members"]:
             continue
         provisioned = True
-        credentials = account(share, source.get("credential_scope", label))
+        credentials = account(share, source.get("credential_scope", label), source.get("credential_epoch", 0))
         for item in source["nodes"]:
             tags = node_tags(source, item["name"])
             if tag and tag not in tags:

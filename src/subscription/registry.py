@@ -11,6 +11,7 @@ from urllib.parse import unquote
 
 import hub
 import node
+import rotation
 
 
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -140,25 +141,41 @@ def request_for(state, source, name, job):
         request["signature"] = node.account_signature(accounts)
     else:
         request["accounts"] = accounts
+        plan = rotation.plan(source)
+        if plan:
+            request["protocol_rotation"] = plan
     return request
 
 
-def poll(state, source, name, now):
+def poll(state, source, name, now, notice=None):
+    if notice is not None and notice != source.get("reported_inventory"):
+        source["inventory_notice"] = notice
+        source["refresh"] = True
     day = hub.due_day(state["schedule"], now)
     kind = operation(state, source, day)
     if not kind:
-        return 200, {"job": None}
+        response = {"job": None}
+        if notice is not None and notice == source.get("reported_inventory"):
+            response["inventory_notice"] = notice
+        return 200, response
     job = source.get("agent_job", {})
-    if job.get("revision") != state["revision"] or job.get("operation") != kind or job.get("day") != day:
+    pending_notice = source.get("inventory_notice")
+    if (job.get("revision") != state["revision"] or job.get("operation") != kind or job.get("day") != day
+            or job.get("inventory_notice") != pending_notice):
         job = {"id": secrets.token_urlsafe(24), "operation": kind, "revision": state["revision"], "day": day}
+        if pending_notice:
+            job["inventory_notice"] = pending_notice
         source["agent_job"] = job
-    return 200, {"job": {"id": job["id"], "request": request_for(state, source, name, job)}}
+    work = {"id": job["id"], "request": request_for(state, source, name, job)}
+    if pending_notice:
+        work["inventory_notice"] = pending_notice
+    return 200, {"job": work}
 
 
 def public_nodes(receipt, request):
     """Accept only the public fields and nested objects actually emitted by node.describe."""
     if not isinstance(receipt, dict) or receipt.keys() - {
-            "owner", "revision", "signature", "nodes", "restarted", "skipped_private_paths"}:
+            "owner", "revision", "signature", "nodes", "restarted", "skipped_private_paths", "protocol_rotation"}:
         raise ValueError("无效的节点回执")
     nodes = hub.validate_nodes(receipt, request)
     if request["operation"] == "retire" and nodes:
@@ -260,9 +277,12 @@ def acknowledge(state, source, body, machine_token):
         folded = public.lower()
         if machine_token in public or any(a["uuid"] in folded or a["password"] in public for a in accounts):
             return 400, {"error": "invalid-receipt"}
-        members = [account["id"] for account in accounts]
-        source.update(applied=job["revision"], day=job["day"], nodes=nodes, members=members,
+        source.update(applied=job["revision"], day=job["day"], nodes=nodes, members=hub.confirmed_members(state),
                       skipped_private_paths=receipt.get("skipped_private_paths", 0))
+        rotation.confirm(source, request)
+        if job.get("inventory_notice"):
+            source["reported_inventory"] = job["inventory_notice"]
+            source.pop("inventory_notice", None)
         for field in ("repair", "refresh", "last_error"):
             source.pop(field, None)
     source.pop("agent_job")
@@ -287,7 +307,9 @@ def request_error(action, payload, *, signed=False):
         elif fields != {"name", "address", "key_hash"}:
             return 400, {"error": "invalid-request"}
     if ((action == "challenge" and (fields != {"name", "action"} or payload["action"] not in ("register", "poll", "ack")))
-            or (action == "poll" and fields != {"name"})
+            or (action == "poll" and fields != {"name"} and not (
+                signed and fields == {"name", "inventory_notice"} and isinstance(payload["inventory_notice"], str)
+                and DIGEST.fullmatch(payload["inventory_notice"])))
             or (action == "ack" and (fields not in ({"name", "id", "receipt"}, {"name", "id", "error"})
                                      or not isinstance(payload["id"], str) or not payload["id"]
                                      or ("receipt" in fields and not isinstance(payload["receipt"], dict))
@@ -314,8 +336,9 @@ def machine_request(state, record, action, bearer, payload, now):
     if now - record["last_seen"] >= 30:
         record["last_seen"] = int(now)
     hub.expire_shares(state, now)
+    rotation.advance(state, now)
     if action == "poll":
-        return poll(state, record, name, now)
+        return poll(state, record, name, now, payload.get("inventory_notice"))
     return acknowledge(state, record, payload, bearer)
 
 

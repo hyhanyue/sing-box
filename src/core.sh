@@ -45,6 +45,7 @@ mainmenu=(
     "其他"
     "关于"
     "订阅链接管理"
+    "协议凭据轮换"
 )
 info_list=(
     "协议 (protocol)"
@@ -1742,8 +1743,11 @@ is_main_menu() {
     is_main_start=1
     while :; do
         ask mainmenu
-        [[ $REPLY == 11 ]] || break
-        "$is_sh_bin" sub link --menu
+        case $REPLY in
+        11) "$is_sh_bin" sub link --menu ;;
+        12) "$is_sh_bin" rotate --menu ;;
+        *) break ;;
+        esac
     done
     case $REPLY in
     1)

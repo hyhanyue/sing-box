@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/subscription")
 import hub
 import identity
 import registry
+import rotation
 import signed_registry as signed
 from test_registry import receipt
 
@@ -64,6 +65,71 @@ class SignedRegistryTest(unittest.TestCase):
         status, response = self.send("poll", self.token, {"name": "east"}, ip)
         self.assertEqual(status, 200, response)
         return response["job"]
+
+    def test_signed_local_changes_supersede_unconfirmed_notices_and_publish_on_ack(self):
+        self.enroll()
+        base = self.job()
+        def ack(job, nodes=None):
+            return self.send("ack", self.token, {"name": "east", "id": job["id"], "receipt": receipt(job, nodes)})
+        self.assertEqual(ack(base)[0], 200)
+        poll = {"name": "east", "inventory_notice": "a" * 64}
+        signed_poll = self.prepare("poll", self.token, poll)
+        self.assertEqual(signed.route("poll", self.token, dict(signed_poll, inventory_notice="b" * 64), IP)[0], 403)
+        self.assertEqual(signed.route("challenge", self.code, {"name": "east", "action": "poll"}, IP)[0], 403)
+        self.assertEqual(self.send("poll", self.token, dict(poll, inventory_notice="invalid"))[0], 400)
+        self.assertIsNone(self.job())
+        first = self.send("poll", self.token, poll)[1]["job"]
+        self.assertEqual(first["request"]["operation"], "inventory")
+        self.assertNotIn("accounts", first["request"])
+        self.assertEqual(self.send("poll", self.token, poll)[1]["job"], first)
+        poll["inventory_notice"] = "b" * 64
+        current = self.send("poll", self.token, poll)[1]["job"]
+        self.assertNotEqual(first["id"], current["id"])
+        self.assertEqual(ack(first)[0], 409)
+        nodes = [{"name": "new", "type": "trojan", "port": 24001, "skip-cert-verify": False}]
+        self.assertEqual(ack(current, nodes)[0], 200)
+        self.assertEqual(ack(current, nodes)[0], 200)
+        self.assertEqual(hub.snapshot()["sources"]["east"]["nodes"], nodes)
+        self.assertEqual(self.send("poll", self.token, poll), (200, {"job": None, "inventory_notice": "b" * 64}))
+        poll["inventory_notice"] = "c" * 64
+        deletion = self.send("poll", self.token, poll)[1]["job"]
+        self.assertEqual(ack(deletion, [dict(nodes[0], password="private")])[0], 400)
+        self.assertEqual(hub.snapshot()["sources"]["east"]["nodes"], nodes)
+        self.assertEqual(ack(deletion, [])[0], 200)
+        self.assertEqual(hub.snapshot()["sources"]["east"]["nodes"], [])
+
+    def test_signed_rotation_requires_a_generation_receipt_before_switch_and_removal(self):
+        self.enroll()
+        hub.grant("Alice", None)
+        base = self.job()
+        def ack(job, *, echo=True):
+            result = receipt(job)
+            if echo and "protocol_rotation" in job["request"]:
+                result["protocol_rotation"] = job["request"]["protocol_rotation"]
+            return self.send("ack", self.token, {"name": "east", "id": job["id"], "receipt": result})
+        self.assertEqual(ack(base)[0], 200)
+        with hub.edit() as state:
+            rotation.configure(state, 1, 10, 30, 0)
+            publish = state["credential_schedule"]["next_at"]
+        with patch("time.time", return_value=publish - 600):
+            prepare = self.job()
+            self.assertEqual(prepare["request"]["protocol_rotation"]["phase"], "prepare")
+            self.assertEqual(len(prepare["request"]["accounts"]), 2)
+            self.assertEqual(ack(prepare, echo=False)[0], 400)
+        with patch("time.time", return_value=publish + 60):
+            self.assertNotIn("credential_epoch", hub.snapshot()["sources"]["east"])
+            self.assertEqual(self.job()["id"], prepare["id"])
+            self.assertEqual(ack(prepare)[0], 200)
+            activate = self.job()
+            self.assertEqual(activate["request"]["protocol_rotation"]["phase"], "activate")
+            self.assertEqual(hub.snapshot()["sources"]["east"]["credential_epoch"], 1)
+            self.assertEqual(ack(activate)[0], 200)
+        with patch("time.time", return_value=publish + 31 * 60):
+            clean = self.job()
+            self.assertEqual(clean["request"]["protocol_rotation"]["phase"], "clean")
+            self.assertEqual(clean["request"]["accounts"], prepare["request"]["accounts"][1:])
+            self.assertEqual(ack(clean)[0], 200)
+            self.assertIsNone(self.job())
 
     def test_verify_the_wire_body_before_deriving_default_address(self):
         request = self.prepare("register", self.code, self.registration, MAPPED)
