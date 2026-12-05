@@ -193,6 +193,8 @@ def public_nodes(receipt, request):
             raise ValueError("无效的 ClientHello 配置")
 
         network = item.get("network")
+        if item["type"] == "hysteria2" and network is not None:
+            raise ValueError("HY2 节点需要原生 QUIC 传输")
         if (network not in (None, "ws", "h2") or ("ws-opts" in item) != (network == "ws")
                 or ("h2-opts" in item) != (network == "h2")):
             raise ValueError("无效的传输配置")

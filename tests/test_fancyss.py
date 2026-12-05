@@ -33,6 +33,12 @@ def decode(body):
 
 
 class FancySS(unittest.TestCase):
+    def test_hy2_exports_native_certificate_pin_and_personal_password(self):
+        proxy = node("hysteria2", fingerprint=PIN, password="test@value")
+        uri, = decode(fancyss.render([proxy]))
+        self.assertEqual((uri.scheme, unquote(uri.username), uri.port), ("hysteria2", "test@value", 8443))
+        self.assertEqual(parse_qs(uri.query), {"pinSHA256": [PIN], "insecure": ["0"], "sni": ["tls.example"]})
+
     def test_recipient_names_tags_and_ipv6_round_trip(self):
         proxy = node("trojan", tags=["香港", "home", "香港"], fingerprint=PIN)
         original = copy.deepcopy(proxy)
@@ -103,6 +109,8 @@ class FancySS(unittest.TestCase):
 
     def test_unsupported_or_insecure_nodes_never_degrade(self):
         invalid = [
+            node("hysteria2", network="ws"),
+            node("hysteria2", fingerprint=PIN[:-1]),
             node("anytls", fingerprint=""),
             node("anytls", fingerprint=PIN[:-1]),
             node("anytls", fingerprint=PIN, **{"skip-cert-verify": True}),

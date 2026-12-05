@@ -16,8 +16,20 @@ from urllib.parse import unquote
 from storage import core_dir, lock, private_dir, read_json, write_json
 
 
-PROTOCOLS = {"vless", "anytls", "trojan"}
+PROTOCOLS = {"vless", "anytls", "trojan", "hysteria2"}
 HEX_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def subscription_enabled(inbound):
+    if inbound.get("type") != "hysteria2":
+        return inbound.get("type") in PROTOCOLS
+    # Older HY2 listeners were private. Only explicitly marked, plain HY2
+    # inbounds can be represented without sharing a server-wide obfs secret.
+    tls = inbound.get("tls", {})
+    return (inbound.get("tag", "").startswith("subscription/")
+            and tls.get("enabled") is True and tls.get("alpn") in (None, [], ["h3"])
+            and not any(inbound.get(k) for k in ("obfs", "realm", "transport"))
+            and not tls.get("client_authentication"))
 
 
 def certificate_pin(path):
@@ -125,10 +137,11 @@ def apply_users(config, owner, accounts):
             continue
         previous = inbound.get("users", [])
         users = [u for u in previous if not u.get("name", "").startswith(prefix)]
-        if not users:
+        enabled = subscription_enabled(inbound)
+        if enabled and not users:
             raise ValueError("缺少原始节点用户")
         key = "uuid" if proto == "vless" else "password"
-        for account in ([] if credential_in_path(inbound, users) else accounts):
+        for account in (accounts if enabled and not credential_in_path(inbound, users) else []):
             user = {"name": prefix + account["id"], key: account[key]}
             if proto == "vless" and users[0].get("flow"):
                 user["flow"] = users[0]["flow"]
@@ -147,7 +160,7 @@ def inventory(configs, home):
             continue
         inbounds = config.get("inbounds", [])
         for index, inbound in enumerate(inbounds):
-            if inbound.get("type") in PROTOCOLS:
+            if subscription_enabled(inbound):
                 if credential_in_path(inbound, inbound.get("users", [])):
                     skipped += 1
                     continue
@@ -269,6 +282,18 @@ def legacy_file(action, path, old=None):
             path.unlink(missing_ok=True)
             return
         data = json.load(sys.stdin)
+        # The management script regenerates a single inbound and its tag on each
+        # edit. Enroll new HY2 nodes, and keep the sharing choice of existing ones.
+        inbounds = data.get("inbounds", [])
+        if len(inbounds) == 1 and inbounds[0].get("type") == "hysteria2":
+            original = old or path
+            if not original.exists() or any(
+                ib.get("type") == "hysteria2" and ib.get("tag", "").startswith("subscription/")
+                for ib in read_json(original).get("inbounds", [])
+            ):
+                tag = inbounds[0].get("tag") or path.name
+                if not tag.startswith("subscription/"):
+                    inbounds[0]["tag"] = "subscription/" + tag
         record = state / "applied.json"
         if record.exists():
             prior = read_json(record)

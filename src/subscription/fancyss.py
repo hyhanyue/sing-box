@@ -14,6 +14,7 @@ FIELDS = {
     "vless": COMMON | {"uuid", "client-fingerprint", "reality-opts", "flow", "ws-opts"},
     "trojan": COMMON | {"password", "ws-opts"},
     "anytls": COMMON | {"password"},
+    "hysteria2": COMMON | {"password"},
 }
 
 
@@ -113,15 +114,20 @@ def _uri(proxy):
     if proxy.get("skip-cert-verify", False) is not False or proxy.get("tls", kind != "vless") is not True:
         raise ValueError("节点必须启用 TLS 或 REALITY 并保持证书校验")
 
-    params = _transport(proxy, kind)
     if proxy.keys() - FIELDS[kind]:
         raise ValueError("存在此协议无法保留的节点选项")
-    if kind == "anytls":
+    if kind == "hysteria2":
+        if "network" in proxy:
+            raise ValueError("HY2 节点需要原生 QUIC 传输")
         params = {"insecure": "0"}
     else:
-        params.update(security="tls", allowInsecure="0")
+        params = _transport(proxy, kind)
+        if kind == "anytls":
+            params = {"insecure": "0"}
+        else:
+            params.update(security="tls", allowInsecure="0")
     if "fingerprint" in proxy:
-        params["pcs"] = _pin(proxy["fingerprint"])
+        params["pinSHA256" if kind == "hysteria2" else "pcs"] = _pin(proxy["fingerprint"])
     sni = proxy.get("servername") or proxy.get("sni")
     if sni:
         params["sni"] = _text(sni)

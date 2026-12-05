@@ -172,6 +172,41 @@ sys.exit((home / "reject-config").exists())
     def restarts(self):
         return [(self.root / h / "restarts").read_text().count("restart") for h in HOSTS]
 
+    def test_hy2_is_opt_in_and_its_recipient_password_is_revocable(self):
+        conf = self.root / "local/conf"
+        admin = {"password": "original-local-password"}
+        inbound = {"type": "hysteria2", "listen_port": 24123, "users": [admin],
+                   "tls": {"enabled": True, "alpn": ["h3"], "certificate_provider":
+                           {"type": "acme", "domain": ["local.example.net"]}}}
+        for name, tag in (("owner", "legacy"), ("shared", "subscription/new")):
+            write_json(conf / (name + ".json"), {"inbounds": [dict(inbound, tag=tag)]})
+        token = self.grant("test-hy2")
+        hy2, = [p for p in self.proxies(token) if p["type"] == "hysteria2"]
+        self.assertEqual(hy2["name"], "local/shared")
+        self.assertTrue(self.accepts(hy2))
+        self.assertNotEqual(hy2["password"], admin["password"])
+        self.assertEqual(read(conf / "owner.json")["inbounds"][0]["users"], [admin])
+        hub.revoke("test-hy2")
+        self.assertTrue(hub.reconcile())
+        self.assertFalse(self.accepts(hy2))
+        self.assertEqual(read(conf / "shared.json")["inbounds"][0]["users"], [admin])
+
+    def test_hy2_script_add_and_port_change_preserve_sharing(self):
+        conf = self.root / "local/conf"
+        private = conf / "older.json"
+        template = {"type": "hysteria2", "tag": "old", "users": [{"password": "test"}],
+                    "listen_port": 24123, "tls": {"enabled": True}}
+        write_json(private, {"inbounds": [template]})
+        def save(dest, old=None):
+            data = {"inbounds": [dict(template, tag=dest.name)]}
+            with patch.object(sys, "stdin", io.StringIO(json.dumps(data))):
+                node.legacy_file("write", dest, old)
+            return read(dest)["inbounds"][0]["tag"]
+        new = conf / "added.json"
+        self.assertEqual(save(new), "subscription/added.json")
+        self.assertEqual(save(conf / "updated.json", new), "subscription/updated.json")
+        self.assertEqual(save(conf / "still-private.json", private), "still-private.json")
+
     def test_three_machines_revoke_and_offline_retry(self):
         alice, bob = self.grant("Alice"), self.grant("Bob")
         self.assertNotEqual(alice, bob)
