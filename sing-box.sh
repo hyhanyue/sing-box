@@ -1,7 +1,7 @@
 #!/bin/bash
 
 args=$@
-is_sh_ver=v1.29
+is_sh_ver=v1.30
 
 # The subscription agent also runs over non-interactive SSH. Bypass menu, service
 # detection and certificate generation, and preserve each argument verbatim.

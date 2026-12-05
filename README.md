@@ -113,7 +113,7 @@ bash <(wget -qO- https://raw.githubusercontent.com/hyhanyue/sing-box/main/instal
 
 每位接收者拥有专属订阅和节点账号。节点清单按中心设置的时间和时区同步，已订阅的客户端下次刷新就能获取新增节点。
 
-登录主服务器，以 root 身份管理个人订阅。
+登录主服务器，以 root 身份输入 `sb`，选择 **11) 订阅链接管理**。按 `1` 查看所有订阅地址，按 `2` 给一个人新增订阅，按 `3` 按编号撤销一人或多人，按 `0` 返回主菜单。也可以直接使用命令。
 
 ```sh
 sb sub link                       # 查询所有人的订阅地址
@@ -132,7 +132,7 @@ sb sub link del Alice             # 撤销 Alice 的订阅及节点账号
 使用：`sing-box help`
 
 ```
-sing-box script v1.29 (personal fork)
+sing-box script v1.30 (personal fork)
 Usage: sing-box [options]... [args]...
 
 基本:

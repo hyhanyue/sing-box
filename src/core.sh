@@ -44,6 +44,7 @@ mainmenu=(
     "帮助"
     "其他"
     "关于"
+    "订阅链接管理"
 )
 info_list=(
     "协议 (protocol)"
@@ -207,7 +208,7 @@ show_list() {
 is_test() {
     case $1 in
     number)
-        echo $2 | grep -E '^[1-9][0-9]?+$'
+        [[ $2 =~ ^[1-9][0-9]*$ ]] && printf '%s\n' "$2"
         ;;
     port)
         if [[ $(is_test number $2) ]]; then
@@ -1739,7 +1740,11 @@ is_main_menu() {
     msg "$is_core_name $is_core_ver: $is_core_status"
     msg "群组(Chat): $(msg_ul https://t.me/tg233boy)"
     is_main_start=1
-    ask mainmenu
+    while :; do
+        ask mainmenu
+        [[ $REPLY == 11 ]] || break
+        "$is_sh_bin" sub link --menu
+    done
     case $REPLY in
     1)
         add

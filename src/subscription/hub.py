@@ -157,7 +157,7 @@ def link_entries(name=None):
     return entries
 
 
-def revoke_many(names):
+def revoke_many(names, *, expected_ids=None):
     if isinstance(names, str):
         names = [names]
     names = tuple(dict.fromkeys(names))
@@ -168,6 +168,8 @@ def revoke_many(names):
         for name in names:
             if name not in shares:
                 raise KeyError(name)
+            if expected_ids is not None and shares[name]["id"] != expected_ids[name]:
+                raise ValueError("所选订阅已重新签发，请重新选择接收者")
         for name in names:
             del shares[name]
         state["revision"] += 1

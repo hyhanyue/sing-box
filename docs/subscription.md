@@ -9,21 +9,21 @@
 已安装本 fork 的主服务器可用下列命令从 GitHub 升级管理脚本，并让订阅服务加载新版。
 
 ```sh
-sb update sh v1.29
+sb update sh v1.30
 systemctl restart sing-box-subscription
 sb sub link
 ```
 
-使用 OpenRC 的主服务器执行 `rc-service sing-box-subscription restart` 加载新版。也可以下载 GitHub 的 v1.29 源码包 `sing-box-1.29.tar.gz`，复制到服务器后从存放压缩包的目录更新脚本与服务模板。
+使用 OpenRC 的主服务器执行 `rc-service sing-box-subscription restart` 加载新版。也可以下载 GitHub 的 v1.30 源码包 `sing-box-1.30.tar.gz`，复制到服务器后从存放压缩包的目录更新脚本与服务模板。
 
 ```sh
-tar -xzf sing-box-1.29.tar.gz -C /etc/sing-box/sh --strip-components=1 \
-  sing-box-1.29/install.sh sing-box-1.29/sing-box.sh sing-box-1.29/src sing-box-1.29/deploy/subscription
+tar -xzf sing-box-1.30.tar.gz -C /etc/sing-box/sh --strip-components=1 \
+  sing-box-1.30/install.sh sing-box-1.30/sing-box.sh sing-box-1.30/src sing-box-1.30/deploy/subscription
 chmod 0755 /etc/sing-box/sh/sing-box.sh
 sing-box sub --help
 ```
 
-新机器可以完整解包，在 `sing-box-1.29` 目录中执行 `bash install.sh --local-install`。完成基础安装后，通过 `sing-box add` 添加节点。手工更新中心脚本后，同样需要重启订阅服务。升级运行中的从机后，重启 `sing-box-subscription-agent` 服务，它会自动沿用原有机器凭据。
+新机器可以完整解包，在 `sing-box-1.30` 目录中执行 `bash install.sh --local-install`。完成基础安装后，通过 `sing-box add` 添加节点。手工更新中心脚本后，同样需要重启订阅服务。升级运行中的从机后，重启 `sing-box-subscription-agent` 服务，它会自动沿用原有机器凭据。
 
 `sing-box update sh` 按 GitHub 默认分支上的版本下载对应标签。若本机脚本版本更新，自动检查会保留本机版本。使用本地交付包期间，也可继续用同一来源的脚本包更新。
 
@@ -124,7 +124,7 @@ systemctl restart caddy
 
 ## 授权、撤销与迁移
 
-在主服务器上，以 root 身份执行以下命令。
+在主服务器上，以 root 身份输入 `sb`，选择 **11) 订阅链接管理**。菜单中可以查看全部地址、新增个人授权，或从名单中选择要撤销的编号。新增时有效天数留空即为长期。撤销时可输入多个编号，核对名称并输入 `y` 后生效。按 `0` 返回主菜单。相同的操作也可以直接通过命令执行。
 
 ```sh
 sb sub link                       # 列出所有有效订阅及到期时间

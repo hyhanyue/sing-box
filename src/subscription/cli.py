@@ -205,6 +205,7 @@ def parser():
                                description="默认按接收者列出全部有效授权的通用和 FancySS 订阅地址。")
     link.add_argument("--name", dest="filter_name", metavar="名称", help="只查看指定接收者的订阅链接")
     link.add_argument("--tag", metavar="标签", help="让列出的订阅链接只包含指定标签的节点")
+    link.add_argument("--menu", action="store_true", help="打开主服务器的交互式订阅链接菜单")
     actions = link.add_subparsers(dest="link_action", metavar="[{add,del}]")
     add = actions.add_parser("add", help="为一人创建独立订阅链接和节点账号")
     add.add_argument("name", metavar="名称")
@@ -255,6 +256,29 @@ def list_links(name, tag):
             print("旧版链接等待原客户端刷新订阅。")
         else:
             print_link_urls(entry["url"], query)
+
+
+def change_links(action, names, days=None, expected_ids=None):
+    if action == "add":
+        url = hub.grant(names[0], days)
+        print("接收者", names[0])
+        print_link_urls(url)
+    else:
+        try:
+            hub.revoke_many(names, expected_ids=expected_ids)
+        except KeyError:
+            raise ValueError("撤销名单中有未登记的名称，请用 sb sub link 核对接收者") from None
+        print("已撤销所选接收者的订阅链接，正在移除节点账号。", flush=True)
+    return sync_result(revoked=action == "del")
+
+
+def sync_result(force=False, revoked=False):
+    if hub.reconcile(force=force):
+        if revoked:
+            print("已从所有登记来源移除所选接收者的节点账号。")
+        return 0
+    print("仍有来源未确认。主动注册节点会轮询领取并回执，可用 sing-box sub status 查看进度。", file=sys.stderr)
+    return 2
 
 
 def enable_agent_service():
@@ -322,21 +346,19 @@ def main():
         hub.revoke(args.name)
         print("已撤销订阅链接，正在移除节点账号。", flush=True)
     elif args.cmd == "link":
+        if args.menu:
+            if args.link_action or args.filter_name is not None or args.tag is not None:
+                raise ValueError("--menu 请单独使用")
+            from link_menu import run_menu
+            return run_menu(list_links, change_links)
         if args.link_action is None:
             list_links(args.filter_name, args.tag)
             return 0
         if args.filter_name is not None or args.tag is not None:
             raise ValueError("--name 和 --tag 仅用于查询订阅链接")
         if args.link_action == "add":
-            url = hub.grant(args.name, args.days)
-            print("接收者", args.name)
-            print_link_urls(url)
-        elif args.link_action == "del":
-            try:
-                hub.revoke_many(args.names)
-            except KeyError:
-                raise ValueError("撤销名单中有未登记的名称，请用 sb sub link 核对接收者") from None
-            print("已撤销所选接收者的订阅链接，正在移除节点账号。", flush=True)
+            return change_links("add", [args.name], args.days)
+        return change_links("del", args.names)
     elif args.cmd == "schedule":
         hub.schedule(args.time, args.zone)
         return 0
@@ -412,14 +434,10 @@ def main():
 	}}
 }}""")
         return 0
-    if hub.reconcile(force=args.cmd == "sync"):
-        if args.cmd == "revoke":
-            print("已从所有登记来源移除该接收者的节点账号。")
-        elif args.cmd == "link" and args.link_action == "del":
-            print("已从所有登记来源移除所选接收者的节点账号。")
-        return 0
-    print("仍有来源未确认。主动注册节点会轮询领取并回执，可用 sing-box sub status 查看进度。", file=sys.stderr)
-    return 2
+    result = sync_result(force=args.cmd == "sync")
+    if result == 0 and args.cmd == "revoke":
+        print("已从所有登记来源移除该接收者的节点账号。")
+    return result
 
 
 if __name__ == "__main__":

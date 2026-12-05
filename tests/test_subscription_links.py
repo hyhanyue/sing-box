@@ -167,6 +167,51 @@ class SubscriptionLinks(unittest.TestCase):
         self.assertNotIn(token, hub.link_entries("Legacy")[0]["url"])
         self.assertEqual(hub.profile(token), (404, b""))
 
+    def menu(self, answers):
+        return subprocess.run([str(self.sb), "sub", "link", "--menu"], input=answers,
+                              capture_output=True, text=True, timeout=30, check=True)
+
+    def test_main_menu_opens_subscriptions_and_returns(self):
+        url = hub.grant("Private", None)
+        script = '. "$1/src/core.sh"; is_sh_bin=$2; is_core_name=sing-box; main main'
+        result = subprocess.run(["bash", "-c", script, "sb", str(REPO), str(self.sb)],
+                                input="11\n0\n\n", text=True, capture_output=True, timeout=15, check=True)
+        displayed = result.stdout + result.stderr
+        self.assertEqual(displayed.count("11) 订阅链接管理"), 2)
+        self.assertIn("3) 撤销订阅链接", displayed)
+        self.assertNotIn(url, displayed)
+
+    def test_menu_add_list_cancel_and_revoke_selected_people(self):
+        keep = hub.grant("Alice", None)
+        self.menu("2\n同事 A\n30\n2\n同事 B\n\n0\n")
+        a, b = hub.link_entries()[1:]
+        self.assertGreater(a["expires"], time.time())
+        self.assertEqual(b["expires"], 0)
+        listing = self.menu("1\n0\n").stdout
+        self.assertIn(a["url"] + "/fancyss", listing)
+        self.assertIn(b["url"], listing)
+        before = hub.snapshot()
+        result = self.menu("3\n2 99\n3\n2 3\n\n2\n取消新增\n")
+        self.assertIn("编号", result.stderr)
+        self.assertNotIn(keep, result.stdout)
+        self.assertEqual(hub.snapshot(), before)
+        self.menu("3\n2 3\ny\n0\n")
+        self.assertEqual(hub.snapshot()["revision"], before["revision"] + 1)
+        self.assertEqual(hub.link_entries()[0]["url"], keep)
+        for entry in (a, b):
+            self.assertEqual(hub.profile(entry["url"].rsplit("/", 1)[1])[0], 404)
+
+    def test_menu_selection_cannot_revoke_reissued_name(self):
+        hub.grant("Alice", None)
+        hub.grant("Bob", None)
+        selected = {name: s["id"] for name, s in hub.snapshot()["shares"].items()}
+        hub.revoke("Bob")
+        hub.grant("Bob", None)
+        before = hub.snapshot()
+        with self.assertRaisesRegex(ValueError, "重新签发"):
+            hub.revoke_many(["Alice", "Bob"], expected_ids=selected)
+        self.assertEqual(hub.snapshot(), before)
+
 
 if __name__ == "__main__":
     unittest.main()
