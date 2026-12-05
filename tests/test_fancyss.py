@@ -78,6 +78,15 @@ class FancySS(unittest.TestCase):
                 self.assertEqual((params["fp"], params["flow"]), (["chrome"], ["xtls-rprx-vision"]))
                 self.assertNotIn("pcs", params)
 
+    def test_anytls_exports_pinned_leaf_with_verification_enabled(self):
+        pin = ":".join(f"{value:02X}" for value in range(32))
+        proxy = node("anytls", fingerprint=pin, password="a@b:+/%#")
+        uri, = decode(fancyss.render([proxy]))
+        self.assertEqual(parse_qs(uri.query), {"insecure": ["0"], "pcs": [PIN], "sni": ["tls.example"]})
+        self.assertEqual((unquote(uri.username), uri.hostname, uri.port),
+                         (proxy["password"], "2001:db8::42", 8443))
+        self.assertEqual(unquote(uri.fragment), "【home】【香港】 " + proxy["name"])
+
     def test_transport_and_uri_escaping(self):
         path = "/服务/a+b?token=a%2Fb&mode=1"
         for kind, upgrade, transport in (("vless", True, "httpupgrade"), ("vless", False, "ws"),
@@ -94,7 +103,9 @@ class FancySS(unittest.TestCase):
 
     def test_unsupported_or_insecure_nodes_never_degrade(self):
         invalid = [
-            node("anytls", fingerprint=PIN),
+            node("anytls", fingerprint=""),
+            node("anytls", fingerprint=PIN[:-1]),
+            node("anytls", fingerprint=PIN, **{"skip-cert-verify": True}),
             node("vless", fingerprint="chrome"),
             node("trojan", fingerprint=""),
             node("vless", network="h2", **{"h2-opts": {"host": ["tls.example"], "path": "/"}}),
@@ -117,12 +128,12 @@ class FancySS(unittest.TestCase):
             fancyss.render([])
 
     def test_mixed_subscription_keeps_valid_nodes_and_safe_diagnostics(self):
-        blocked = node("anytls", name="private-name", password="private-token", fingerprint=PIN)
+        blocked = node("anytls", name="private-name", password="private-token", fingerprint="invalid")
         with self.assertLogs("fancyss", "WARNING") as report:
             uris = decode(fancyss.render([node("vless"), blocked, node("trojan")]))
         self.assertEqual([uri.scheme for uri in uris], ["vless", "trojan"])
         message = " ".join(report.output)
-        self.assertIn("AnyTLS", message)
+        self.assertIn("证书指纹", message)
         self.assertNotIn(blocked["password"], message)
         self.assertNotIn(blocked["name"], message)
 
@@ -140,7 +151,7 @@ class FancySS(unittest.TestCase):
                  **{"ws-opts": {"path": "/up", "headers": {"Host": "up.example"}, "v2ray-http-upgrade": True}}),
             node("trojan", name="ws", fingerprint=PIN, network="ws",
                  **{"ws-opts": {"path": "/a+b?x=1&z=2", "headers": {"Host": "ws.example"}}}),
-            node("anytls", name="any", tags=["tls"], password="a@b:# +?%/"),
+            node("anytls", name="any", tags=["tls"], password="a@b:# +?%/", fingerprint=PIN),
         ])
         reality, upgrade, trojan, anytls = load(body, "--pkg-type", "full")
         self.assertEqual(reality["name"], "【home】【香港】 香港/备线 #1 + 2%")
@@ -155,6 +166,7 @@ class FancySS(unittest.TestCase):
         self.assertEqual((anytls["type"], anytls["anytls_pass"], anytls["anytls_sni"]),
                          ("9", "a@b:# +?%/", "tls.example"))
         self.assertNotEqual(anytls.get("anytls_ai"), "1")
+        self.assertEqual(anytls["anytls_pcs"], PIN)
         self.assertEqual([row["type"] for row in load(body, "--pkg-type", "lite")], ["4", "4", "5"])
         self.assertEqual([row["name"] for row in load(body, "--pkg-type", "full", "--include-pattern", "【tls】")],
                          ["【tls】 upgrade", "【tls】 any"])

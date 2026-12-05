@@ -117,13 +117,11 @@ def _uri(proxy):
     if proxy.keys() - FIELDS[kind]:
         raise ValueError("存在此协议无法保留的节点选项")
     if kind == "anytls":
-        if "fingerprint" in proxy:
-            raise ValueError("FancySS AnyTLS 无法传递证书 pin，需使用受信任的证书")
         params = {"insecure": "0"}
     else:
         params.update(security="tls", allowInsecure="0")
-        if "fingerprint" in proxy:
-            params["pcs"] = _pin(proxy["fingerprint"])
+    if "fingerprint" in proxy:
+        params["pcs"] = _pin(proxy["fingerprint"])
     sni = proxy.get("servername") or proxy.get("sni")
     if sni:
         params["sni"] = _text(sni)

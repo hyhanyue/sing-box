@@ -6,16 +6,16 @@
 
 ## 安装本次交付的脚本
 
-已有本 fork 标准安装的机器，可以把交付的 `sing-box-1.27.tar.gz` 复制到服务器，再从存放压缩包的目录更新脚本。以下命令只解包脚本与服务模板。
+已有本 fork 标准安装的机器，可以把交付的 `sing-box-1.28.tar.gz` 复制到服务器，再从存放压缩包的目录更新脚本。以下命令只解包脚本与服务模板。
 
 ```sh
-tar -xzf sing-box-1.27.tar.gz -C /etc/sing-box/sh --strip-components=1 \
-  sing-box-1.27/install.sh sing-box-1.27/sing-box.sh sing-box-1.27/src sing-box-1.27/deploy/subscription
+tar -xzf sing-box-1.28.tar.gz -C /etc/sing-box/sh --strip-components=1 \
+  sing-box-1.28/install.sh sing-box-1.28/sing-box.sh sing-box-1.28/src sing-box-1.28/deploy/subscription
 chmod 0755 /etc/sing-box/sh/sing-box.sh
 sing-box sub --help
 ```
 
-新机器可以完整解包，在 `sing-box-1.27` 目录中执行 `bash install.sh --local-install`。完成基础安装后，通过 `sing-box add` 添加节点。升级已经运行的中心后，重启 `sing-box-subscription` 服务以加载新代码。升级运行中的从机后，重启 `sing-box-subscription-agent` 服务，它会自动沿用原有机器凭据。
+新机器可以完整解包，在 `sing-box-1.28` 目录中执行 `bash install.sh --local-install`。完成基础安装后，通过 `sing-box add` 添加节点。升级已经运行的中心后，重启 `sing-box-subscription` 服务以加载新代码。升级运行中的从机后，重启 `sing-box-subscription-agent` 服务，它会自动沿用原有机器凭据。
 
 `sing-box update sh` 按 GitHub 默认分支上的版本下载对应标签。若本机脚本版本更新，自动检查会保留本机版本。使用本地交付包期间，也可继续用同一来源的脚本包更新。
 

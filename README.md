@@ -124,7 +124,7 @@ bash <(wget -qO- https://raw.githubusercontent.com/hyhanyue/sing-box/main/instal
 使用：`sing-box help`
 
 ```
-sing-box script v1.27 (personal fork)
+sing-box script v1.28 (personal fork)
 Usage: sing-box [options]... [args]...
 
 基本:
