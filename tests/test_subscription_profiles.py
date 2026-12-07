@@ -54,7 +54,10 @@ class ProfilesTest(unittest.TestCase):
 
     def test_public_routes_are_read_only_and_validate_filters(self):
         path = "/s/" + self.token
-        self.assertEqual(cli.subscription_target(path), (self.token, "clash", None))
+        with patch.object(cli, "parse_qs", side_effect=ValueError("empty query")) as parse:
+            self.assertEqual(cli.subscription_target(path), (self.token, "clash", None))
+            self.assertEqual(cli.subscription_target(path + "/fancyss"), (self.token, "fancyss", None))
+            parse.assert_not_called()
         self.assertEqual(cli.subscription_target(path + "/fancyss?tag=" + quote("容灾")),
                          (self.token, "fancyss", "容灾"))
         for other in ["/admin", path + "/revoke", path + "?unknown=all", path + "/fancyss/"]:
@@ -91,6 +94,7 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual(hub.profile(self.token, "fancyss", "不存在")[0], 404)
 
     def test_empty_reconciled_nodes_never_enable_direct(self):
+        hub.direct_domains("recipient", ["office.example.test"])
         with hub.edit() as state:
             for source in state["sources"].values():
                 source["nodes"] = []

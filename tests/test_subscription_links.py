@@ -179,7 +179,54 @@ class SubscriptionLinks(unittest.TestCase):
         displayed = result.stdout + result.stderr
         self.assertEqual(displayed.count("11) 订阅链接管理"), 2)
         self.assertIn("3) 撤销订阅链接", displayed)
+        self.assertIn("4) 配置直连域名", displayed)
         self.assertNotIn(url, displayed)
+
+    def test_direct_rules_are_personal_and_preserve_existing_links(self):
+        tokens = {name: hub.grant(name, None).rsplit("/", 1)[1] for name in ("Alice", "Bob")}
+        self.provision(*tokens)
+        revision = hub.snapshot()["revision"]
+        fancyss = hub.profile(tokens["Alice"], "fancyss")
+        self.assertIn("office.example.test", self.cli(
+            "link", "direct", "Alice", "Office.Example.Test.", "*intranet*", "office.example.test"
+        ))
+        self.assertEqual(hub.direct_domains("Alice"), ["office.example.test", "*intranet*"])
+        self.assertEqual(hub.snapshot()["revision"], revision)
+        for tag in (None, "容灾"):
+            status, content = hub.profile(tokens["Alice"], tag=tag)
+            self.assertEqual(status, 200)
+            default = b'"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"'
+            match = b'"MATCH,PROXY"'
+            for rule in (default, b'"IP-CIDR6,fc00::/7,DIRECT,no-resolve"',
+                         b'"DOMAIN-SUFFIX,local,DIRECT"', b'"DOMAIN-SUFFIX,office.example.test,DIRECT"',
+                         b'"DOMAIN-KEYWORD,intranet,DIRECT"'):
+                self.assertLess(content.index(rule), content.index(match))
+            bob = hub.profile(tokens["Bob"], tag=tag)[1]
+            self.assertIn(default, bob)
+            self.assertNotIn(b"office.example.test", bob)
+            self.assertNotIn(b"DOMAIN-KEYWORD", bob)
+        self.assertEqual(hub.profile(tokens["Alice"], "fancyss"), fancyss)
+        before = hub.snapshot()
+        with self.assertRaisesRegex(ValueError, "有效的域名"):
+            hub.direct_domains("Alice", ["new.example.test", "bad,DIRECT"])
+        self.assertEqual(hub.snapshot(), before)
+        self.assertIn("未设置", self.cli("link", "direct", "Alice", "--clear"))
+        self.assertNotIn(b"office.example.test", hub.profile(tokens["Alice"])[1])
+
+    def test_direct_menu_operates_on_the_selected_grant(self):
+        hub.grant("Alice", None)
+        hub.grant("Bob", None)
+        self.menu("4\n2\n2\noffice.example.test，*intranet*\n0\n")
+        self.assertEqual(hub.direct_domains("Alice"), [])
+        self.assertIn("*intranet*", self.menu("4\n2\n1\n0\n").stdout)
+        self.menu("4\n2\n3\n0\n")
+        self.assertEqual(hub.direct_domains("Bob"), [])
+        grant_id = hub.snapshot()["shares"]["Bob"]["id"]
+        hub.revoke("Bob")
+        hub.grant("Bob", None)
+        with self.assertRaisesRegex(ValueError, "重新签发"):
+            hub.direct_domains("Bob", ["office.example.test"], expected_id=grant_id)
+        self.assertEqual(hub.direct_domains("Bob"), [])
 
     def test_menu_add_list_cancel_and_revoke_selected_people(self):
         keep = hub.grant("Alice", None)

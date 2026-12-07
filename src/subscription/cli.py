@@ -29,7 +29,7 @@ def subscription_target(target):
     match = re.fullmatch(r"/s/([A-Za-z0-9_-]{43})(/fancyss)?", url.path)
     if not match:
         return None
-    fields = parse_qs(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=1)
+    fields = parse_qs(url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=1) if url.query else {}
     if fields and set(fields) != {"tag"}:
         return None
     tag = hub.check_tag(fields["tag"][0]) if fields else None
@@ -202,17 +202,21 @@ def parser():
     grant.add_argument("name")
     grant.add_argument("--days", type=int, help="可选有效天数")
     commands.add_parser("revoke", help="撤销链接并从所有来源移除该人的账号").add_argument("name")
-    link = commands.add_parser("link", help="在主服务器查看、新增或撤销个人订阅链接",
+    link = commands.add_parser("link", help="在主服务器管理个人订阅链接与直连规则",
                                description="默认按接收者列出全部有效授权的通用和 FancySS 订阅地址。")
     link.add_argument("--name", dest="filter_name", metavar="名称", help="只查看指定接收者的订阅链接")
     link.add_argument("--tag", metavar="标签", help="让列出的订阅链接只包含指定标签的节点")
     link.add_argument("--menu", action="store_true", help="打开主服务器的交互式订阅链接菜单")
-    actions = link.add_subparsers(dest="link_action", metavar="[{add,del}]")
+    actions = link.add_subparsers(dest="link_action", metavar="[{add,del,direct}]")
     add = actions.add_parser("add", help="为一人创建独立订阅链接和节点账号")
     add.add_argument("name", metavar="名称")
     add.add_argument("--days", type=int, metavar="天数", help="有效天数，须为正整数，省略表示长期")
     delete = actions.add_parser("del", help="一次撤销一个或多个接收者的订阅链接和节点账号")
     delete.add_argument("names", nargs="+", metavar="名称")
+    direct = actions.add_parser("direct", help="查看、替换或清空接收者的自定义直连域名")
+    direct.add_argument("name", metavar="名称")
+    direct.add_argument("domains", nargs="*", metavar="域名", help="多个域名或带引号的 *关键词*，省略则查看")
+    direct.add_argument("--clear", action="store_true", help="清空自定义直连域名")
     schedule = commands.add_parser("schedule", help="设置每天同步节点清单的时间和 IANA 时区")
     schedule.add_argument("time", metavar="HH:MM")
     schedule.add_argument("zone", metavar="AREA/CITY")
@@ -276,6 +280,12 @@ def change_links(action, names, days=None, expected_ids=None):
             raise ValueError("撤销名单中有未登记的名称，请用 sb sub link 核对接收者") from None
         print("已撤销所选接收者的订阅链接，正在移除节点账号。", flush=True)
     return sync_result(revoked=action == "del")
+
+
+def show_direct_domains(name, domains=None, *, expected_id=None):
+    configured = hub.direct_domains(name, domains, expected_id=expected_id)
+    print("接收者", name)
+    print("自定义直连域名", "、".join(configured) if configured else "未设置")
 
 
 def sync_result(force=False, revoked=False):
@@ -415,7 +425,7 @@ def main():
             if args.link_action or args.filter_name is not None or args.tag is not None:
                 raise ValueError("--menu 请单独使用")
             from link_menu import run_menu
-            return run_menu(list_links, change_links)
+            return run_menu(list_links, change_links, show_direct_domains)
         if args.link_action is None:
             list_links(args.filter_name, args.tag)
             return 0
@@ -423,6 +433,11 @@ def main():
             raise ValueError("--name 和 --tag 仅用于查询订阅链接")
         if args.link_action == "add":
             return change_links("add", [args.name], args.days)
+        if args.link_action == "direct":
+            if args.clear and args.domains:
+                raise ValueError("--clear 不能与直连域名同时使用")
+            show_direct_domains(args.name, [] if args.clear else args.domains or None)
+            return 0
         return change_links("del", args.names)
     elif args.cmd == "schedule":
         hub.schedule(args.time, args.zone)

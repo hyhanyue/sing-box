@@ -24,6 +24,17 @@ from storage import core_dir, lock, private_dir, read_json, write_json
 
 
 DEFAULT_PUBLIC_HTTPS_PORT = 58473
+LOCAL_DIRECT_RULES = (
+    "DOMAIN-SUFFIX,local,DIRECT",
+    "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+    "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+    "IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",
+    "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+    "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+    "IP-CIDR6,::1/128,DIRECT,no-resolve",
+    "IP-CIDR6,fc00::/7,DIRECT,no-resolve",
+    "IP-CIDR6,fe80::/10,DIRECT,no-resolve",
+)
 
 
 def state_dir():
@@ -157,6 +168,37 @@ def link_entries(name=None):
             url = _link_url(state, token)
         entries.append({"name": recipient, "expires": share["expires"], "url": url})
     return entries
+
+
+def normalize_direct_domain(domain):
+    domain = domain.lower()
+    if re.fullmatch(r"\*[a-z0-9][a-z0-9.-]{0,252}\*", domain):
+        return domain
+    domain = domain.removesuffix(".")
+    if not 1 <= len(domain) <= 253 or not all(
+        re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in domain.split(".")
+    ) or re.fullmatch(r"[0-9.]+", domain):
+        raise ValueError("请输入有效的域名或 *关键词*")
+    return domain
+
+
+def direct_domains(name, domains=None, *, expected_id=None):
+    """Read or replace a recipient's rules without changing their link or node accounts."""
+    if domains is not None:
+        domains = list(dict.fromkeys(normalize_direct_domain(domain) for domain in domains))
+    with edit() as state:
+        share = state["shares"].get(name)
+        if share is None or not active(share, time.time()):
+            raise ValueError("该接收者没有有效的订阅授权")
+        if expected_id is not None and share["id"] != expected_id:
+            raise ValueError("所选订阅已重新签发，请重新选择接收者")
+        if domains is None:
+            return share.get("direct_domains", [])
+        if domains:
+            share["direct_domains"] = domains
+        else:
+            share.pop("direct_domains", None)
+        return domains
 
 
 def revoke_many(names, *, expected_ids=None):
@@ -479,13 +521,13 @@ def profile(token, output="clash", tag=None):
         except ValueError:
             return 422, b""
     else:
-        content = clash_yaml(proxies, grouped, tag)
+        content = clash_yaml(proxies, grouped, tag, share.get("direct_domains", ()))
     if "token_ciphertext" not in share and not _backfill_link(name, share, token):
         return 404, b""
     return 200, content
 
 
-def clash_yaml(proxies, grouped, tag):
+def clash_yaml(proxies, grouped, tag, domains=()):
     names = [p["name"] for p in proxies]
     auto_groups = []
     for group, members in grouped.items():
@@ -502,5 +544,15 @@ def clash_yaml(proxies, grouped, tag):
     lines.extend("  - " + json.dumps(p, ensure_ascii=False) for p in proxies)
     lines.append("proxy-groups:")
     lines.extend("  - " + json.dumps(g, ensure_ascii=False) for g in groups)
-    lines += ["rules:", '  - "MATCH,PROXY"']
+    rules = []
+    if proxies:
+        rules.extend(LOCAL_DIRECT_RULES)
+        for domain in domains:
+            if domain.startswith("*"):
+                rules.append(f"DOMAIN-KEYWORD,{domain[1:-1]},DIRECT")
+            else:
+                rules.append(f"DOMAIN-SUFFIX,{domain},DIRECT")
+    rules.append("MATCH,PROXY")
+    lines.append("rules:")
+    lines.extend("  - " + json.dumps(rule) for rule in rules)
     return ("\n".join(lines) + "\n").encode()
