@@ -499,7 +499,7 @@ def clash_yaml(proxies, grouped, tag):
     groups = [{"name": "PROXY", "type": "select", "proxies": choices or ["REJECT"]}] + auto_groups
     # JSON flow mappings are valid YAML. Quoting every string also handles IPv6 and punctuation.
     lines = ["proxies:" if proxies else "proxies: []"]
-    lines.extend("  - " + json.dumps(p, ensure_ascii=False) for p in proxies)
+    lines.extend("  - " + json.dumps(dict(p, udp=False), ensure_ascii=False) for p in proxies)
     lines.append("proxy-groups:")
     lines.extend("  - " + json.dumps(g, ensure_ascii=False) for g in groups)
     lines += ["rules:", '  - "MATCH,PROXY"']
